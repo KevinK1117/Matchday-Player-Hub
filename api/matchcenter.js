@@ -1,4 +1,4 @@
-import {footballTransfers} from '../lib/player-history.js';
+import {currentFootballClub,footballTransfers} from '../lib/player-history.js';
 import {footballReference} from '../lib/lineup-reference.js';
 import {getPlayerXg,summarizeLastFive} from '../lib/player-metrics.js';
 import {getFootballEvidence,externalTeamForm} from '../lib/football-evidence.js';
@@ -54,10 +54,13 @@ export default async function handler(req,res){
  if(action==='table')data=await api('/standings?league='+q.league+'&season='+q.season,key);
  }
  if(action==='player'){
+ const transferTask=playerApi('/transfers?player='+q.id,key).then(rows=>({transferHistory:footballTransfers(rows),transferHistoryUnavailable:false})).catch(()=>({transferHistory:[],transferHistoryUnavailable:true}));
  const profiles=await playerApi('/players?id='+q.id+'&season='+q.season,key);
  const stats=profiles[0]?.statistics||[];
  if(q.team!=null&&!stats.some(s=>String(s.team?.id)===String(q.team)))return res.status(404).json({error:'Für dieses Team fehlen Spielerstatistiken'});
- const team=q.team!=null?Number(q.team):stats[0]?.team?.id;
+ const {transferHistory,transferHistoryUnavailable}=await transferTask;
+ const currentClub=currentFootballClub(stats,transferHistory);
+ const team=q.team!=null?Number(q.team):currentClub?.id;
  let recent=[],recentError=null;
  if(team){try{
  const fixtures=(await playerApi('/fixtures?team='+team+'&last=5&status=FT-AET-PEN',key)).filter(g=>isScorerCompetition(g.league)&&['FT','AET','PEN'].includes(g.fixture?.status?.short)&&Date.parse(g.fixture.date)<Date.now()).sort((a,b)=>Date.parse(b.fixture.date)-Date.parse(a.fixture.date)).slice(0,5);
@@ -65,8 +68,7 @@ export default async function handler(req,res){
  }catch{recentError='Letzte Spiele nicht verfügbar'}}
  let participation='Keine kommende Begegnung verfügbar';
  if(team){try{const next=(await playerApi('/fixtures?team='+team+'&next=1',key))[0];if(next){const lineups=await playerApi('/fixtures/lineups?fixture='+next.fixture.id,key);const side=lineups.find(s=>s.team?.id===team);participation=side?.startXI?.length===11?(side.startXI.some(p=>Number(p.player.id)===Number(q.id))?'Startelf bestätigt':'Nicht in bestätigter Startelf'):'Startelf noch nicht veröffentlicht';participation+=' · '+next.teams.home.name+' – '+next.teams.away.name;}}catch{participation='Startelfstatus nicht verfügbar'}}
- let transferHistory=[],transferHistoryUnavailable=false;try{transferHistory=footballTransfers(await playerApi('/transfers?player='+q.id,key))}catch{transferHistoryUnavailable=true}
- data={transferHistory,transferHistoryUnavailable,profiles,recent,recentError,participation,recentSummary:summarizeLastFive(recent),xg:await getPlayerXg(q.id,'football',q.season),statisticsSource:'API-Sports',sportmonksSupplemented:[]};
+ data={currentClub,transferHistory,transferHistoryUnavailable,profiles,recent,recentError,participation,recentSummary:summarizeLastFive(recent),xg:await getPlayerXg(q.id,'football',q.season),statisticsSource:'API-Sports',sportmonksSupplemented:[]};
  }
  if(action==='scorers')data=await api('/players/topscorers?league='+q.league+'&season='+q.season,key);
  if(action==='squad'){
