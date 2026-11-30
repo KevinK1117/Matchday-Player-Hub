@@ -39,7 +39,8 @@ async function xgFeed(date) {
 }
 const safeDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s);
 export default async function handler(req,res){res.setHeader('Cache-Control','s-maxage=900, stale-while-revalidate=300');const key=process.env.API_SPORTS_KEY;if(!key)return res.status(200).json({configured:false,games:[],players:[],eligible:0,notice:'API_SPORTS_KEY fehlt. Bitte als verschlüsselte Vercel-Umgebungsvariable setzen. Keine Daten erfunden.'});const date=String(req.query.date||'');if(!safeDate(date))return res.status(400).json({error:'Ungültiges Datum'});const count=Math.max(6,Math.min(20,Number(req.query.count)||8));const confirmedOnly=req.query.confirmed==='1';try{
-const additional=await getFootballEvidence(date);
+const seasonRanking=req.query.ranking==='season-goals';
+const additional=seasonRanking?null:await getFootballEvidence(date);
 const fixtures=await api('/fixtures?date='+date+'&timezone=Europe%2FBerlin',key);const filtered=fixtures.filter(x=>isScorerCompetition(x.league));const allGames=filtered.map(x=>({dataProvider:'API-Sports',id:x.fixture.id,league:x.league.name,leagueId:x.league.id,country:x.league.country,season:x.league.season,home:x.teams.home.name,away:x.teams.away.name,homeId:x.teams.home.id,awayId:x.teams.away.id,start:x.fixture.date,status:x.fixture.status?.short,homeGoals:x.goals.home,awayGoals:x.goals.away}));
 if(!allGames.length)return res.status(200).json({configured:true,games:[],players:[],allPlayers:[],coverage:[],eligible:0,notice:'Keine freigeschalteten Spiele am gewählten Datum.',updatedAt:new Date().toISOString()});
 const preferred=[78,79,81,135,39,61,140,307,2,3,1,4,5,88,94,40,136,62,141,203,179,180,113,114,82];
@@ -103,7 +104,7 @@ if(missingSelection.length){
 }
 // Head-to-head is evaluated only on finished meetings between these exact clubs.
 // No H2H record means no evidence of superiority, not an assumed win.
-const h2hGames=games.filter(g=>g.status==='NS'&&Date.parse(g.start)>Date.now()).slice(0,8);
+const h2hGames=seasonRanking?[]:games.filter(g=>g.status==='NS'&&Date.parse(g.start)>Date.now()).slice(0,8);
 const h2hResults=await Promise.allSettled(h2hGames.map(async g=>({id:g.id,homeId:g.homeId,awayId:g.awayId,start:g.start,rows:await api('/fixtures/headtohead?h2h='+g.homeId+'-'+g.awayId+'&last=8',key)})));
 const h2hByFixture=new Map();
 for(const result of h2hResults){
@@ -111,7 +112,7 @@ for(const result of h2hResults){
  const {id,homeId,awayId,start,rows}=result.value;
  h2hByFixture.set(id,footballH2h(rows,homeId,awayId,Date.parse(start)));
 }
-const playerByKey=new Map();for(const result of results){if(result.status!=='fulfilled')continue;const {league,rows}=result.value;for(const item of rows){for(const stat of item.statistics||[]){const matching=games.filter(g=>(g.leagueId===league||cupTeams.has(Number(stat.team?.id))&&cupGames.some(c=>c.id===g.id))&&(g.homeId===stat.team?.id||g.awayId===stat.team?.id));if(!matching.length)continue;const played=Number(stat.games?.appearences||0),minutes=Number(stat.games?.minutes||0),goals=Number(stat.goals?.total||0),shots=stat.shots?.on==null?null:Number(stat.shots.on),penalties=Number(stat.penalty?.scored||0);if(!played)continue;for(const g of matching){const k=g.id+':'+item.player.id;const player={id:item.player.id,name:item.player.name,team:stat.team.name,teamId:stat.team.id,position:stat.games?.position||null,opponent:g.homeId===stat.team.id?g.away:g.home,fixtureId:g.id,league:g.league,statisticsLeagueId:stat.league?.id||league,statisticsSource:(stat.league?.id||league)===g.leagueId?'Wettbewerbsstatistik':'Ligastatistik als Pokal-/Europapokal-Grundlage',goals,appearances:played,minutes,minutesPerGame:minutes/played,goalsPerGame:goals/played,totalShots:stat.shots?.total??null,shotsPerGame:shots===null?null:shots/played,penaltyGoals:penalties,xG:null,xG90:null,participation:'Nicht bestätigt',photo:item.player.photo,score:(goals/played)*5+(shots===null?0:shots/played)*1.7+(minutes/played)/90+penalties*.04};if(!playerByKey.has(k)||playerByKey.get(k).appearances<player.appearances)playerByKey.set(k,player)}}}}
+const playerByKey=new Map();for(const result of results){if(result.status!=='fulfilled')continue;const {league,rows}=result.value;for(const item of rows){for(const stat of item.statistics||[]){const matching=games.filter(g=>(g.leagueId===league||cupTeams.has(Number(stat.team?.id))&&cupGames.some(c=>c.id===g.id))&&(g.homeId===stat.team?.id||g.awayId===stat.team?.id));if(!matching.length)continue;const played=Number(stat.games?.appearences||0),minutes=Number(stat.games?.minutes||0),goals=Number(stat.goals?.total||0),shots=stat.shots?.on==null?null:Number(stat.shots.on),penalties=Number(stat.penalty?.scored||0);if(!played)continue;for(const g of matching){const k=g.id+':'+item.player.id;const player={id:item.player.id,name:item.player.name,team:stat.team.name,teamId:stat.team.id,position:stat.games?.position||null,opponent:g.homeId===stat.team.id?g.away:g.home,fixtureId:g.id,league:g.league,statisticsLeagueId:stat.league?.id||league,statisticsSource:(stat.league?.id||league)===g.leagueId?'Wettbewerbsstatistik':'Ligastatistik als Pokal-/Europapokal-Grundlage',goals,appearances:played,minutes,minutesPerGame:minutes/played,goalsPerGame:goals/played,totalShots:stat.shots?.total??null,shotsPerGame:shots===null?null:shots/played,penaltyGoals:penalties,xG:null,xG90:null,participation:'Nicht bestätigt',photo:item.player.photo,score:(goals/played)*5+(shots===null?0:shots/played)*1.7+(minutes/played)/90+penalties*.04};const previous=playerByKey.get(k);if(seasonRanking)player.domesticLeagueStats=stat.league?.type==='League';const preferLeague=seasonRanking&&previous&&player.domesticLeagueStats!==previous.domesticLeagueStats;if(!previous||(preferLeague?player.domesticLeagueStats:previous.appearances<player.appearances))playerByKey.set(k,player)}}}}
 // Official lineups are returned only when the provider has published them.
 const lineupCandidates=games.filter(g=>{
  const gap=Date.parse(g.start)-Date.now();
@@ -138,7 +139,7 @@ for(const p of playerByKey.values()){
  p.inLineup=Boolean(slot);
  p.lineupPosition=slot?.position||slot?.pos||(!current&&!ref?p.position:null);p.lineupSource=current?'current':ref?'last':'season';
  p.lineupReferenceDate=current?null:ref?.date||null;
- if(req.query.formOnly!=='1'&&!scorerRole(p,'football'))p.exclusionReason='Kein Stürmer in verfügbarer Aufstellung';
+ if(!seasonRanking&&req.query.formOnly!=='1'&&!scorerRole(p,'football'))p.exclusionReason='Kein Stürmer in verfügbarer Aufstellung';
 }
 let injuries=[],injuriesAvailable=false,injuryError=null;
 try{injuries=await api('/injuries?date='+date,key);injuriesAvailable=true;}
@@ -161,6 +162,11 @@ for(const p of playerByKey.values()){
    else if(/questionable/i.test(type)){p.questionable=true;p.participation=l?.confirmedTeams?.has(Number(p.teamId))&&l.ids.has(p.id)?'Startelf bestätigt':'Einsatz fraglich';}
   }
 
+}
+if(seasonRanking){
+ const allPlayers=[...playerByKey.values()].filter(p=>p.inLineup&&!p.unavailable&&!p.questionable&&
+  independent.players.get(String(p.fixtureId)+':'+String(p.id))?.status!=='out');
+ return res.status(200).json({configured:true,allPlayers,updatedAt:new Date().toISOString()});
 }
 let xgInfo='Keine xG-Datenquelle konfiguriert';
 try{

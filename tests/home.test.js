@@ -25,14 +25,14 @@ test('home and combo cards disclose cup replacement statistics',()=>{
 test('a scorer provider failure remains an error and can be retried',async()=>{
  let dashboardData,painted=false;const elements={homePlayers:{},homeSubtitle:{},date:{value:'2026-11-04'}};
  const context=vm.createContext({homeToken:0,homeScorerRequests:new Map(),homeKey:()=> 'key',snapshots:{read:()=>null,write(){throw Error('Unexpected cache write')}},dashboard:d=>{dashboardData=d},$:id=>elements[id],games:[{fixture:{date:new Date(Date.now()+3600000).toISOString(),status:{short:'NS'}},league:{id:78}}],league:78,sport:'football',demoMode:false,view:'home',fetch:async()=>({ok:false,json:async()=>({error:'Anbieterlimit erreicht'})}),URLSearchParams,paintHome:()=>{painted=true},esc:s=>s});
- const start=html.indexOf('async function renderHome()'),end=html.indexOf('async function seasonHome',start);
+ const start=html.indexOf('async function renderHome()'),end=html.indexOf('function paintHome',start);
  vm.runInContext(html.slice(start,end),context);await context.renderHome();
  assert.equal(painted,false);assert.equal(dashboardData.error,true);assert.match(elements.homePlayers.innerHTML,/Anbieterlimit erreicht/);assert.match(elements.homePlayers.innerHTML,/retryHome/);
 });
 test('home recommendations never fall back to players without a lineup place',async()=>{
  let painted;const elements={homePlayers:{},homeSubtitle:{},date:{value:'2026-11-05'}};
- const context=vm.createContext({homeToken:0,homeScorerRequests:new Map(),homeKey:()=> 'key',snapshots:{read:()=>null,write(){throw Error('Unexpected cache write')}},dashboard:()=>{},$:id=>elements[id],games:[{fixture:{id:1,date:new Date(Date.now()+3600000).toISOString(),status:{short:'NS'}},league:{id:10000}}],league:10000,sport:'nhl',demoMode:false,view:'home',fetch:async()=>({ok:true,json:async()=>({allPlayers:[{id:1,fixtureId:1,position:'R',lineupPosition:'C',goals:10},{id:2,fixtureId:1,position:'L',goals:5,exclusionReason:'Nicht im Spielkader'},{id:3,fixtureId:1,position:'R',lineupPosition:'R',goals:4}]})}),rankScorers:(_games,players)=>({picks:players.map(player=>({player}))}),URLSearchParams,paintHome:data=>{painted=data},esc:s=>s});
- const start=html.indexOf('async function renderHome()'),end=html.indexOf('async function seasonHome',start);
+ const context=vm.createContext({homeToken:0,homeScorerRequests:new Map(),homeKey:()=> 'key',snapshots:{read:()=>null,write(){throw Error('Unexpected cache write')}},dashboard:()=>{},$:id=>elements[id],games:[{fixture:{id:1,date:new Date(Date.now()+3600000).toISOString(),status:{short:'NS'}},league:{id:10000}}],league:10000,sport:'nhl',demoMode:false,view:'home',fetch:async()=>({ok:true,json:async()=>({allPlayers:[{id:1,fixtureId:1,position:'R',lineupPosition:'C',goals:10},{id:2,fixtureId:1,position:'L',goals:5,exclusionReason:'Nicht im Spielkader'},{id:3,fixtureId:1,position:'R',lineupPosition:'R',goals:4}]})}),URLSearchParams,paintHome:data=>{painted=data},esc:s=>s});
+ const start=html.indexOf('async function renderHome()'),end=html.indexOf('function paintHome',start);
  vm.runInContext(html.slice(start,end),context);await context.renderHome();assert.deepEqual(Array.from(painted.rows,r=>r.player.id),[]);
 });
 
@@ -45,4 +45,15 @@ test('kickoff labels use German time across midnight and daylight saving and pre
  assert.match(label('2026-11-07T23:30:00Z'),/08\.11\. · 00:30 Uhr/);
  assert.match(label('2026-07-07T18:30:00Z'),/07\.07\. · 20:30 Uhr/);
  for(const value of [undefined,'','bad-date'])assert.match(label(value),/Uhrzeit offen/);
+});
+
+test('home ranks distinct lineup players by season goals without a per-match cap',()=>{
+ const context=vm.createContext({});
+ vm.runInContext(fn('rankHomeScorers','function paintHome'),context);
+ const now=Date.parse('2026-12-01T12:00:00Z');
+ const game={fixture:{id:1,date:'2026-12-01T18:00:00Z',status:{short:'NS'}}};
+ const players=[5,9,7,3,4,2].map((goals,id)=>({id,fixtureId:1,goals,inLineup:true}));
+ players.push({...players[1]},{id:20,fixtureId:2,goals:100,inLineup:true},{id:21,fixtureId:1,goals:50,inLineup:false});
+ const rows=context.rankHomeScorers([game],players,now);
+ assert.deepEqual(Array.from(rows,row=>row.player.goals),[9,7,5,4,3,2]);
 });
