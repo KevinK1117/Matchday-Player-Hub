@@ -26,15 +26,17 @@ test('quality statistics require the exact player, sport and season and preserve
  assert.equal(selectSeasonXg([row],{...query,id:2}),null);
  assert.equal(selectSeasonXg([row],{...query,season:'20252026'}),null);
 });
-test('NHL endpoint keeps ten-game form and rejects a stale club assignment',async()=>{
+test('NHL endpoint keeps ten-game form and requires a documented lineup place',async()=>{
  const {default:handler}=await import('../api/nhl.js');const oldFetch=globalThis.fetch;let body,code;
  const res={setHeader(){},status(c){code=c;return this},json(d){body=d}};
  globalThis.fetch=async input=>{const path=new URL(input).pathname;let data={};
  if(path.startsWith('/v1/score/'))data={games:[{id:9099901,startTimeUTC:'2027-02-17T18:00:00Z',gameState:'FUT',homeTeam:{abbrev:'AAA'},awayTeam:{abbrev:'BBB'}}]};
  if(path.includes('/club-stats/AAA/'))data={skaters:[{playerId:909991,firstName:{default:'Current'},lastName:{default:'Wing'},positionCode:'L',gamesPlayed:20,goals:10,shots:60},{playerId:909992,firstName:{default:'Stale'},lastName:{default:'Wing'},positionCode:'R',gamesPlayed:20,goals:12,shots:60}]};
+ if(path.includes('/club-schedule-season/AAA/'))data={games:[{id:9099900,gameState:'FINAL',startTimeUTC:'2027-02-15T18:00:00Z'}]};
+ if(path.endsWith('/9099900/boxscore'))data={homeTeam:{abbrev:'AAA'},playerByGameStats:{homeTeam:{forwards:[{playerId:909991,position:'L'}]}}};
  if(path.includes('/game-log/'))data={gameLog:Array.from({length:10},(_,i)=>({gameId:9099800+i,gameDate:'2027-02-'+String(i+1).padStart(2,'0'),shots:3,goals:1,toi:'18:00'}))};
  if(path.endsWith('/landing'))data={currentTeamAbbrev:path.includes('909992')?'CCC':'AAA',seasonTotals:[{season:20252026,gameTypeId:2,leagueAbbrev:'NHL',goals:20,shots:200}]};
  return {ok:true,status:200,json:async()=>data};
  };
- try{await handler({query:{date:'2027-02-17',count:'6'}},res);assert.equal(code,200);assert.deepEqual(body.players.map(p=>p.id),[909991]);assert.equal(body.players[0].last10Shots,30);assert.equal(body.players[0].last5Goals,5);assert.equal(body.players[0].xGPerGame,null);assert.equal(body.allPlayers.find(p=>p.id===909992).rosterMismatch,true);}finally{globalThis.fetch=oldFetch;}
+ try{await handler({query:{date:'2027-02-17',count:'6'}},res);assert.equal(code,200);assert.deepEqual(body.players.map(p=>p.id),[909991]);assert.equal(body.players[0].lineupSource,'last');assert.equal(body.players[0].last10Shots,30);assert.equal(body.players[0].last5Goals,5);assert.equal(body.players[0].xGPerGame,null);assert.equal(body.allPlayers.find(p=>p.id===909992).rosterMismatch,true);}finally{globalThis.fetch=oldFetch;}
 });
