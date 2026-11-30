@@ -1,5 +1,16 @@
 import {readFile,writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 const base=new URL('../ios/App/',import.meta.url);
+const iconSet=new URL('App/Assets.xcassets/AppIcon.appiconset/',base);
+const iconContents=JSON.parse(await readFile(new URL('Contents.json',iconSet),'utf8'));
+const appIcon=iconContents.images.find(image=>image.platform==='ios'&&image.size==='1024x1024');
+if(!appIcon?.filename)throw Error('iOS App-Icon nicht gefunden');
+if(process.platform==='darwin'){
+ const source=fileURLToPath(new URL('../../public/matchday-sports-512-v4.png',import.meta.url));
+ const destination=fileURLToPath(new URL(appIcon.filename,iconSet));
+ execFileSync('sips',['--resampleHeightWidth','1024','1024',source,'--out',destination],{stdio:'inherit'});
+}
 const delegate=new URL('App/AppDelegate.swift',base);let swift=await readFile(delegate,'utf8');
 if(!swift.includes('capacitorDidRegisterForRemoteNotifications')){
  const end=swift.lastIndexOf('}');if(end<0)throw Error('AppDelegate nicht gefunden');

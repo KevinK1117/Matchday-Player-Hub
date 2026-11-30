@@ -16,7 +16,7 @@ workflows:
           cd "$CM_BUILD_DIR/mobile"
           npm ci
           npm run build
-          test -d ios || npx cap add ios
+          test -d ios || npx cap add ios --packagemanager SPM
           npx cap sync ios
           node scripts/configure-ios.mjs
       - name: Build simulator app
@@ -48,7 +48,7 @@ workflows:
           cd "$CM_BUILD_DIR/mobile"
           npm ci
           npm run build
-          test -d ios || npx cap add ios
+          test -d ios || npx cap add ios --packagemanager SPM
           npx cap sync ios
           node scripts/configure-ios.mjs
       - name: Apply signing and build number
@@ -67,5 +67,48 @@ workflows:
       app_store_connect:
         auth: integration
         # Upload for internal testing; do not invite testers or submit review.
+        submit_to_testflight: false
+        submit_to_app_store: false
+
+  ios-app-store:
+    name: Matchday Pro - signed App Store candidate
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: matchday-apple
+    environment:
+      node: 22
+      xcode: latest
+      groups:
+        - matchday-ios-release
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.kevinkohm.matchdaypro
+      vars:
+        VITE_APP_MODE: production
+    scripts:
+      - name: Prepare bundled iOS release
+        script: |
+          cd "$CM_BUILD_DIR/mobile"
+          npm ci
+          npm run build
+          test -d ios || npx cap add ios --packagemanager SPM
+          npx cap sync ios
+          node scripts/configure-ios.mjs
+      - name: Apply signing and build number
+        script: |
+          cd "$CM_BUILD_DIR/mobile/ios/App"
+          xcode-project use-profiles
+          agvtool new-version -all "$(date +%s)"
+      - name: Build signed IPA
+        script: |
+          cd "$CM_BUILD_DIR/mobile"
+          xcode-project build-ipa --project ios/App/App.xcodeproj --scheme App
+    artifacts:
+      - mobile/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
         submit_to_testflight: false
         submit_to_app_store: false
