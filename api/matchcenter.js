@@ -4,18 +4,22 @@ import {getPlayerXg,summarizeLastFive} from '../lib/player-metrics.js';
 import {getFootballEvidence,externalTeamForm} from '../lib/football-evidence.js';
 import openliga from '../lib/openliga.js';
 import {isScorerCompetition} from '../public/competitions.js';
-const cache = new Map();
+const cache = new Map(), apiPending = new Map();
 const ROOT = 'https://v3.football.api-sports.io';
 async function api(path,key){
  const hit=cache.get(path);if(hit&&hit.until>Date.now())return hit.data;
+ if(apiPending.has(path))return apiPending.get(path);
+ const work=(async()=>{
  const r=await fetch(ROOT+path,{headers:{'x-apisports-key':key},signal:AbortSignal.timeout(14000)});
  if(!r.ok)throw Error('Sportdatenanbieter antwortet mit HTTP '+r.status);
  const body=await r.json();if(body.errors&&Object.keys(body.errors).length)throw Error('Sportdaten derzeit nicht verfügbar. Tarif, Tageslimit oder Anbieter prüfen.');
  const data=body.response||[];
  // Official XIs may appear shortly before kickoff; do not serve a five-minute-old
  // empty lineup from the server cache during the pre-match window.
- const ttl=path.startsWith('/odds/live?')?15000:path.startsWith('/fixtures/lineups?')?20000:path.startsWith('/fixtures?id=')?20000:path.startsWith('/fixtures?date')?30000:300000;
+ const ttl=path.startsWith('/odds/live?')?15000:/^\/fixtures\/(lineups|statistics|events)\?/.test(path)?20000:path.startsWith('/fixtures?id=')?20000:path.startsWith('/fixtures?date')?30000:300000;
  cache.set(path,{until:Date.now()+ttl,data});if(cache.size>200)cache.delete(cache.keys().next().value);return data;
+ })().finally(()=>apiPending.delete(path));
+ apiPending.set(path,work);return work;
 }
 const playerPending=new Map(),playerWaiters=[];let playerRequests=0;
 async function playerApi(path,key){
@@ -155,9 +159,11 @@ export default async function handler(req,res){
  const paths={stats:'/fixtures/statistics?fixture='+q.id,events:'/fixtures/events?fixture='+q.id,lineups:'/fixtures/lineups?fixture='+q.id,h2h:'/fixtures/headtohead?h2h='+g.teams.home.id+'-'+g.teams.away.id+'&last=10',homeRecent:'/fixtures?team='+g.teams.home.id+'&last=10&status=FT-AET-PEN',awayRecent:'/fixtures?team='+g.teams.away.id+'&last=10&status=FT-AET-PEN',table:'/standings?league='+g.league.id+'&season='+g.league.season};
  const formOnly=q.formOnly==='1';
  const requestedPaths=formOnly?{homeRecent:paths.homeRecent,awayRecent:paths.awayRecent}:paths;
+ const evidenceDate=formOnly?null:new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date(g.fixture.date));
+ const evidenceTask=formOnly?null:getFootballEvidence(evidenceDate).catch(()=>({providers:[]}));
  const entries=await Promise.all(Object.entries(requestedPaths).map(async([name,path])=>{try{const rows=await api(path,key);return [name,{data:['h2h','homeRecent','awayRecent'].includes(name)?rows.filter(x=>isScorerCompetition(x.league)):rows,error:null}]}catch{return [name,{data:[],error:'Daten nicht verfügbar'}]}}));
  if(formOnly)return res.status(200).json({configured:true,data:Object.fromEntries(entries),source:'API-Sports'});
- const evidenceDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date(g.fixture.date));const extra=await getFootballEvidence(evidenceDate);const externalForm={home:externalTeamForm(extra,g.teams.home.name,g.league.id,evidenceDate,g.league.name,g.league.country),away:externalTeamForm(extra,g.teams.away.name,g.league.id,evidenceDate,g.league.name,g.league.country),providers:extra.providers};data={fixture:g,externalForm,...Object.fromEntries(entries)};
+ const extra=await evidenceTask;const externalForm={home:externalTeamForm(extra,g.teams.home.name,g.league.id,evidenceDate,g.league.name,g.league.country),away:externalTeamForm(extra,g.teams.away.name,g.league.id,evidenceDate,g.league.name,g.league.country),providers:extra.providers};data={fixture:g,externalForm,...Object.fromEntries(entries)};
  }
  return res.status(200).json({configured:true,data,source:'API-Sports',updatedAt:new Date().toISOString()});
  }catch{return res.status(502).json({error:'Sportdaten konnten nicht geladen werden. Bitte später erneut versuchen oder API-Tarif prüfen.'})}

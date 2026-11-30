@@ -195,10 +195,15 @@ export default async function handler(req,res){
  if(a==='detail'){
  const box=await fetchJson('/gamecenter/'+q.id+'/boxscore'),g=normalizeGame(box),season=String(box.season||'');
  const recent=async team=>{try{const s=await fetchJson('/club-schedule-season/'+team+'/'+season);return {data:(s.games||[]).filter(ended).sort((a,b)=>Date.parse(b.startTimeUTC)-Date.parse(a.startTimeUTC)).map(normalizeGame),error:null}}catch{return {data:[],error:'NHL-Spielhistorie nicht verfügbar'}}};
- const [home,away,standings]=await Promise.all([recent(box.homeTeam.abbrev),recent(box.awayTeam.abbrev),q.formOnly==='1'?{standings:[]}:fetchJson('/standings/now').catch(()=>({standings:[]}))]);
+ const formOnly=q.formOnly==='1';
+ const [home,away,standings,landing]=await Promise.all([
+  recent(box.homeTeam.abbrev),recent(box.awayTeam.abbrev),
+  formOnly?null:fetchJson('/standings/now').catch(()=>null),
+  formOnly?null:fetchJson('/gamecenter/'+q.id+'/landing').catch(()=>null)
+ ]);
  if(q.formOnly==='1')return res.status(200).json({configured:true,data:{homeRecent:{...home,data:home.data.slice(0,10)},awayRecent:{...away,data:away.data.slice(0,10)}},source:'NHL'});
- let stats=[],events=[];try{const landing=await fetchJson('/gamecenter/'+q.id+'/landing');stats=landing.summary?.teamGameStats||[];events=landing.summary?.scoring||[]}catch{}
- data={fixture:g,box,standings:standings.standings||[],nhlStats:stats,nhlEvents:events,homeRecent:{...home,data:home.data.slice(0,10)},awayRecent:{...away,data:away.data.slice(0,10)},h2h:{data:home.data.filter(x=>x.teams.home.abbrev===g.teams.away.abbrev||x.teams.away.abbrev===g.teams.away.abbrev).slice(0,10)},stats:{data:[]},table:{data:[]},events:{data:[]},lineups:{data:[]}};
+ const stats=landing?.summary?.teamGameStats||[],events=landing?.summary?.scoring||[];
+ data={fixture:g,box,standings:standings?.standings||[],nhlStats:stats,nhlEvents:events,homeRecent:{...home,data:home.data.slice(0,10)},awayRecent:{...away,data:away.data.slice(0,10)},h2h:{data:home.data.filter(x=>x.teams.home.abbrev===g.teams.away.abbrev||x.teams.away.abbrev===g.teams.away.abbrev).slice(0,10)},stats:{data:[]},table:{data:[]},events:{data:[]},lineups:{data:[]}};
  }
  return res.status(200).json({configured:true,data,source:'NHL',updatedAt:new Date().toISOString()});
  }catch(e){if(a==='del')return res.status(502).json({error:'DEL-Datenabruf fehlgeschlagen',detail:'API-Hockey und offizieller DEL-Spielplan haben keine verwertbaren Daten geliefert.'});if(a.startsWith('del-')||a==='ice-del-detail')return res.status(502).json({error:'DEL-Zusatzdaten derzeit nicht verfügbar'});return res.status(502).json({error:'NHL-Daten derzeit nicht verfügbar. Bitte später erneut versuchen.'})}
