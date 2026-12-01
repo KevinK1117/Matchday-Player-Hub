@@ -226,3 +226,11 @@ body[data-view=combo] .live-probability small{clear:both;font-size:10px}
 .tablewrap td:nth-child(2),.tablewrap th:nth-child(2){white-space:normal;min-width:120px}
 @media(max-width:700px){.tablewrap td,.tablewrap th{font-size:11px;padding:8px 3px}.tablewrap td:nth-child(2),.tablewrap th:nth-child(2){min-width:95px}.tablewrap.show-form{overflow-x:auto}}
 body.dark .match-form-toolbar select,body[data-theme=dark] .match-form-toolbar select{background:#20382f;color:#f3fff9;border-color:#416357}
+
+/* Matchday totals remain visible independently of search/status filters. */
+.league-matchday-head{gap:8px;min-width:0}
+.matchday-game-count{display:inline-flex;align-items:center;flex:0 0 auto;padding:4px 7px;border-radius:7px;background:#dcefe7;color:#246350;font-size:11px;font-weight:750;white-space:nowrap;line-height:1.25}
+.league-matchday-name{min-width:0;overflow-wrap:anywhere;line-height:1.35}
+.league-matchday-head button{flex:0 0 auto;white-space:nowrap}
+html[data-theme="dark"] .matchday-game-count{background:#294d44;color:#c5f2df}
+@media(max-width:400px){.league-matchday-head{gap:6px}.matchday-game-count{padding:4px 5px;font-size:10px}}
