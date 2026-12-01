@@ -1,0 +1,22 @@
+
+/* Compact identity and competition branding; no changes to scoring logic. */
+.brand-row{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:7px 0}
+.brand-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:4px 7px;border-radius:7px;background:#eaf4f0;color:#254b43;font-size:12px;font-weight:650;line-height:1.25}
+.brand-chip>span{min-width:0;overflow-wrap:anywhere}
+.brand-icon{display:inline-block;flex:none;width:20px;height:20px;object-fit:contain;vertical-align:middle}
+.brand-icon[hidden]{display:none!important}
+.brand-flag{width:21px;height:15px;object-fit:cover;border-radius:2px}
+.brand-nationality,.brand-match-side,.branded-section>span:not(.brand-separator){display:inline-flex;align-items:center;gap:5px;min-width:0}
+.brand-nationality{font-weight:600;color:var(--ink,#182435)}
+.brand-caption{flex-basis:100%;font-size:11px;font-weight:600;color:var(--muted,#728092)}
+.profile-brand-row{margin:8px 0 5px}
+.profile-brand-row .brand-chip{background:#eef3f1;color:#243b38;font-size:13px}
+.branded-section{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:18px!important;padding:8px 0 7px;border-bottom:1px solid var(--line,#e3e9e7);color:var(--ink,#263547)!important;font-size:13px;font-weight:700;line-height:1.4;letter-spacing:.025em}
+.branded-section .brand-icon{width:22px;height:22px}
+.brand-separator{color:var(--muted,#8390a0)}
+.scorer-profile .brand-icon{margin-left:3px;vertical-align:middle}
+.scorer-profile small:last-child{font-weight:600}
+.scorer-evidence b{font-weight:650}
+.scorer-match .brand-match-side{display:inline-flex;vertical-align:middle}
+html[data-theme="dark"] .brand-chip{background:#233c38;color:#dceee9}
+html[data-theme="dark"] .profile-brand-row .brand-chip{background:#26374a;color:#e2edf4}

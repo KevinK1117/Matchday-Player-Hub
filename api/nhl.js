@@ -1,3 +1,4 @@
+import {nhlNationalities} from '../lib/nhl-nationalities.js';
 import {buildNhlLines, hasNhlLineup} from '../public/nhl-lines.js';
 import {nhlReference,scorerRole} from '../lib/lineup-reference.js';
 const ROOT='https://api-web.nhle.com/v1';
@@ -20,6 +21,8 @@ export default async function handler(req,res){
   const schedule=await fetchBerlinSchedule(date);const games=(schedule.games||[]).map(g=>({id:g.id, start:g.startTimeUTC, state:g.gameState, away:g.awayTeam?.abbrev,home:g.homeTeam?.abbrev,awayName:value(g.awayTeam?.name)||g.awayTeam?.abbrev,homeName:value(g.homeTeam?.name)||g.homeTeam?.abbrev,awayScore:g.awayTeam?.score,homeScore:g.homeTeam?.score}));
   const upcoming=games.filter(g=>['FUT','PRE','SCHEDULED'].includes(g.state));
   const clubs=[...new Set(upcoming.flatMap(g=>[g.home,g.away]))].filter(Boolean);
+  const seasonYear=Number(date.slice(0,4))-(Number(date.slice(5,7))<7?1:0);
+  const nationalityRequest=nhlNationalities(String(seasonYear)+String(seasonYear+1));
   const clubStats=await Promise.allSettled(clubs.map(async club=>({club,data:await fetchJson('/club-stats/'+club+'/now')})));
   const players=[];
   for (let i=0;i<clubStats.length;i++){
@@ -36,6 +39,8 @@ export default async function handler(req,res){
     players.push({photo:p.headshot||null,id:p.playerId,firstName:value(p.firstName),lastName:value(p.lastName),name:[value(p.firstName),value(p.lastName)].filter(Boolean).join(' '),team:club,position:p.positionCode,GP:gp,goals,shots,ppgoals,goalsPerGame,shotsPerGame,score, xg:null,ppToi:null,toi:null});
    }
   }
+  const nationalities=await nationalityRequest;
+  for(const p of players)p.nationality=nationalities.get(String(p.id))||null;
   // Additional official NHL source: standings provide opponent goals against per game.
   // Optional, so a temporary NHL API outage does not fabricate an easy/hard opponent.
   let opponentDefenseAvailable=false;
