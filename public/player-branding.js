@@ -6,13 +6,14 @@ const iso3={USA:'us',CAN:'ca',DEU:'de',GER:'de',SWE:'se',FIN:'fi',CZE:'cz',SVK:'
 const aliases={england:'gb-eng',scotland:'gb-sct',wales:'gb-wls',northernireland:'gb-nir',usa:'us',unitedstates:'us',unitedstatesofamerica:'us',southkorea:'kr',northkorea:'kp',czechrepublic:'cz',ivorycoast:'ci',cotedivoire:'ci',turkey:'tr',russia:'ru',uae:'ae',capeverde:'cv',congodr:'cd',drcongo:'cd',republicofireland:'ie',kosovo:'xk',chinesetaipei:'tw'};
 const de=new Intl.DisplayNames(['de'],{type:'region',fallback:'none'}),en=new Intl.DisplayNames(['en'],{type:'region',fallback:'none'});
 const countries=new Map();
-for(let a=65;a<=90;a++)for(let b=65;b<=90;b++){const code=String.fromCharCode(a,b);for(const names of [de,en]){const n=names.of(code);if(n&&n!==code)countries.set(norm(n),code.toLowerCase());}}
+const iso2=new Set('AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW XK'.split(' '));
+for(const code of iso2){for(const names of [de,en]){const n=names.of(code);if(n&&n!==code)countries.set(norm(n),code.toLowerCase());}}
 export function countryCode(country){
  const raw=value(country).trim(),key=norm(raw);
  if(!key)return null;
  if(aliases[key])return aliases[key];
  if(iso3[raw.toUpperCase()])return iso3[raw.toUpperCase()];
- if(/^[a-z]{2}$/i.test(raw)&&en.of(raw.toUpperCase()))return raw.toLowerCase();
+ if(/^[a-z]{2}$/i.test(raw)&&iso2.has(raw.toUpperCase()))return raw.toLowerCase();
  return countries.get(key)||null;
 }
 export const countryLabel=country=>{const code=countryCode(country);return code==='gb-eng'?'England':code==='gb-sct'?'Schottland':code==='gb-wls'?'Wales':code==='gb-nir'?'Nordirland':code?de.of(code.toUpperCase())||value(country):value(country)};
