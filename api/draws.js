@@ -1,12 +1,11 @@
-import {footballH2h,regulationScore} from '../lib/football-h2h.js';
-import {isScorerCompetition,isDrawFixture} from '../public/competitions.js';
 import {getFootballEvidence,externalTeamForm} from '../lib/football-evidence.js';
+import {isDrawCompetition} from '../public/competitions.js';
 import {getFlashscoreEvidence} from '../lib/flashscore-evidence.js';
 const ROOT='https://v3.football.api-sports.io';
 const cache=new Map(),pending=new Map(),failed=new Map();
 let activeRequests=0,providerCooldownUntil=0;const waiters=[];
 async function providerSlot(){
- if(activeRequests<3)activeRequests++;
+ if(activeRequests<2)activeRequests++;
  else await new Promise(resolve=>waiters.push(resolve));
  return ()=>{const next=waiters.shift();if(next)next();else activeRequests--};
 }
@@ -56,76 +55,149 @@ async function api(path,key){
 }
 
 function providerPercent(value){
- if(value==null)return null;
+ if(value==null||!String(value).replace('%','').trim())return null;
  const n=Number(String(value).replace('%','').trim());
  return Number.isFinite(n)&&n>=0&&n<=100?n/100:null;
 }
-async function enrichCandidates(candidates){return {candidates:candidates.map(p=>({...p,dataQuality:'Vorläufig – nicht unabhängig bestätigt',providerPrediction:null,injuriesAvailable:false,qualityFlags:['Direkter Vergleich und jüngste Form aus 5–10 Spielen; keine Quoten-, Tabellen- oder Ausfallgewichtung']})),screened:0,rejected:0,injuriesAvailable:false,predictionsAvailable:0};}
+const provisional='Vorläufig – nicht unabhängig bestätigt';
 
+async function predictionPick(game,key,market){
+ const rows=await api('/predictions?fixture='+game.fixture.id,key);
+ const values=rows?.[0]?.predictions?.percent;
+ if(!values)return null;
+ const [home,draw,away]=['home','draw','away'].map(side=>providerPercent(values[side]));
+ if([home,draw,away].some(p=>p==null)||Math.abs(home+draw+away-1)>.025)return null;
+ if(market==='win'&&home===away)return null;
+ const side=market==='draw'?'draw':home>away?'home':'away';
+ const team=side==='draw'?'X':(side==='home'?'1 · ':'2 · ')+game.teams[side].name;
+ const probability={home,draw,away}[side];
+ if(probability<=0)return null;
+ return {type:side==='draw'?'Unentschieden':side==='home'?'Heimsieg':'Auswärtssieg',team,
+  fixtureId:game.fixture.id,kickoff:game.fixture.date,match:game.teams.home.name+' – '+game.teams.away.name,
+  league:game.league.name,country:game.league.country,score:Math.round(probability*100),
+  modelProbability:Math.round(probability*1000)/10,dataQuality:'Anbieterprognose',providerPrediction:Math.round(probability*1000)/10,
+  reason:'API-Sports-Prognose für die reguläre Spielzeit. Für das eigene Tormodell fehlen ausreichende Ergebnisdaten.'};
+}
+const regulationScore=g=>g.score?.fulltime?.home!=null&&g.score?.fulltime?.away!=null?g.score.fulltime:g.fixture?.status?.short==='FT'?g.goals:null;
+const completed=g=>['FT','AET','PEN'].includes(g.fixture?.status?.short)&&regulationScore(g)?.home!=null&&regulationScore(g)?.away!=null;
 export function form(rows,id,date){
- const games=rows.filter(g=>regulationScore(g)&&String(g.fixture?.date||'').slice(0,10)<date).sort((a,b)=>Date.parse(b.fixture.date)-Date.parse(a.fixture.date)).slice(0,10);
- const details=games.map(g=>{
-  const home=Number(g.teams.home.id)===Number(id),score=regulationScore(g);
-  const scored=home?score.home:score.away,conceded=home?score.away:score.home;
-  return {home,scored,conceded,points:scored>conceded?3:scored===conceded?1:0,draw:scored===conceded};
- });
+ const games=rows.filter(g=>completed(g)&&[g.teams?.home?.id,g.teams?.away?.id].some(team=>String(team)===String(id))&&String(g.fixture?.date||'').slice(0,10)<date).sort((a,b)=>Date.parse(b.fixture.date)-Date.parse(a.fixture.date)).slice(0,10);
+ const details=games.map(g=>{const score=regulationScore(g);const home=Number(g.teams.home.id)===Number(id),scored=Number(home?score.home:score.away),conceded=Number(home?score.away:score.home);return {home,scored,conceded,points:scored>conceded?3:scored===conceded?1:0,draw:scored===conceded}});
  const avg=(arr,key)=>arr.length?arr.reduce((n,x)=>n+x[key],0)/arr.length:null;
  const home=details.filter(x=>x.home),away=details.filter(x=>!x.home);
- return {scoringGames:details.filter(x=>x.scored>0).length,scoringRate:avg(details.map(x=>({hit:x.scored>0})), 'hit'),winRate:avg(details.map(x=>({hit:x.points===3})), 'hit'),last5Points:details.slice(0,5).reduce((n,x)=>n+x.points,0),last5Played:details.slice(0,5).length,played:details.length,points:details.reduce((n,x)=>n+x.points,0),drawRate:avg(details,'draw'),scored:avg(details,'scored'),conceded:avg(details,'conceded'),homePlayed:home.length,awayPlayed:away.length,homePoints:avg(home,'points'),awayPoints:avg(away,'points'),homeScored:avg(home,'scored'),awayScored:avg(away,'scored'),homeConceded:avg(home,'conceded'),awayConceded:avg(away,'conceded'),last5Scored:avg(details.slice(0,5),'scored'),last5Conceded:avg(details.slice(0,5),'conceded')};
+ return {last5Points:details.slice(0,5).reduce((n,x)=>n+x.points,0),last5Played:details.slice(0,5).length,played:details.length,points:details.reduce((n,x)=>n+x.points,0),drawRate:avg(details,'draw'),scored:avg(details,'scored'),conceded:avg(details,'conceded'),homePlayed:home.length,awayPlayed:away.length,homePoints:avg(home,'points'),awayPoints:avg(away,'points'),homeScored:avg(home,'scored'),awayScored:avg(away,'scored'),homeConceded:avg(home,'conceded'),awayConceded:avg(away,'conceded'),last5Scored:avg(details.slice(0,5),'scored'),last5Conceded:avg(details.slice(0,5),'conceded')};
 }
 function ranks(standings,id){
  const groups=standings?.[0]?.league?.standings||[];
  const row=groups.flat().find(x=>Number(x.team?.id)===Number(id));
  return row?{rank:row.rank,points:row.points,played:row.all?.played,goalDiff:row.goalsDiff}:null;
 }
-async function evaluate(g,key,date){
- const h=g.teams.home,a=g.teams.away;
- const history=id=>api('/fixtures?team='+id+'&last=16',key);
- // Check the required direct duels first. Most cross-league and cup fixtures
- // can be ruled out with one provider call instead of three.
- let direct;
- try{direct=await api('/fixtures/headtohead?h2h='+h.id+'-'+a.id+'&last=8',key)}
- catch{return {status:'providerError',picks:[],errorCode:'Direkter Vergleich nicht verfügbar'}}
- const h2h=footballH2h(direct,h.id,a.id,Date.parse(g.fixture.date));
- if(h2h.played<3)return {status:'insufficientData',picks:[]};
- const [home,away]=await Promise.allSettled([history(h.id),history(a.id)]);
- if(home.status!=='fulfilled'||away.status!=='fulfilled')return {status:'providerError',picks:[],errorCode:'Formdaten nicht verfügbar'};
- const hf=form(home.value,h.id,date),af=form(away.value,a.id,date);
- if(hf.played<5||af.played<5)return {status:'insufficientData',picks:[]};
- const homeRate=(hf.scored+af.conceded)/2,awayRate=(af.scored+hf.conceded)/2;
- const poisson=(n,rate)=>{let v=Math.exp(-rate);for(let i=1;i<=n;i++)v*=rate/i;return v};
- let ph=0,pd=0,pa=0,weight=0;for(let x=0;x<=20;x++)for(let y=0;y<=20;y++){const p=poisson(x,homeRate)*poisson(y,awayRate);weight+=p;if(x>y)ph+=p;else if(x===y)pd+=p;else pa+=p;}
- if(weight<.98)return {status:'insufficientData',picks:[]};ph/=weight;pd/=weight;pa/=weight;
- const picks=[],balanced=Math.abs(hf.points/hf.played-af.points/af.played)<=.8;
- if(h2h.draws/h2h.played>=.25&&pd>=.22&&balanced&&(hf.drawRate+af.drawRate)/2>=.2)picks.push({type:'Unentschieden',team:'X',modelProbability:Math.round(pd*1000)/10,score:h2h.draws/h2h.played*100});
- if(h2h.superiorTeamId===Number(h.id)&&ph<pa&&ph>=.2&&hf.scoringRate>=.6&&hf.winRate>=.2)picks.push({type:'Außenseiter-Sieg',team:'1 · '+h.name,modelProbability:Math.round(ph*1000)/10,score:h2h.homeWins/h2h.played*100});
- if(h2h.superiorTeamId===Number(a.id)&&pa<ph&&pa>=.2&&af.scoringRate>=.6&&af.winRate>=.2)picks.push({type:'Außenseiter-Sieg',team:'2 · '+a.name,modelProbability:Math.round(pa*1000)/10,score:h2h.awayWins/h2h.played*100});
- return {status:picks.length?'candidate':'noSignal',picks:picks.map(p=>({...p,reason:'Direkter Vergleich nach 90 Minuten: '+h2h.homeWins+' Siege des Heimteams / '+h2h.draws+' Remis / '+h2h.awayWins+' Siege des Gastteams aus '+h2h.played+' Duellen aus Sicht der heutigen Paarung. Jüngste Form: '+hf.played+'/'+af.played+' Spiele · traf in '+hf.scoringGames+'/'+hf.played+' bzw. '+af.scoringGames+'/'+af.played+' Spielen. Poisson-Schätzung aus Toren/Gegentoren der jüngsten Spiele; keine kommende Trefferhäufigkeit und nicht kalibriert.',fixtureId:g.fixture.id,teamIds:{home:h.id,away:a.id},match:h.name+' – '+a.name,league:g.league.name,kickoff:g.fixture.date,homeForm:hf,awayForm:af,table:{home:null,away:null},goalModel:{home:homeRate,away:awayRate,probabilities:{home:ph,draw:pd,away:pa}},h2h}))};
-}
+async function evaluate(g,key,date,independent,additional,market){
+ const h=g.teams.home,a=g.teams.away,isCup=g.league?.type==='Cup'||[1,2,3,4,5,81].includes(Number(g.league?.id));
+ const historyPath=id=>'/fixtures?team='+id+(isCup?'&last=20':'&league='+g.league.id+'&season='+g.league.season+'&last=20');
+ // Two required team histories; standings and H2H are optional, never a reason
+ // to discard an otherwise analyzable fixture when the provider rate-limits.
+ const [home,away]=await Promise.allSettled([api(historyPath(h.id),key),api(historyPath(a.id),key)]);
+ if(home.status!=='fulfilled'||away.status!=='fulfilled')return {status:'providerError',picks:[],errorCode:String(home.status==='rejected'?home.reason?.message:away.reason?.message||'unknown').slice(0,160)};
+ const allowable=rows=>rows.filter(x=>isDrawCompetition(x.league)&&(isCup||Number(x.league?.id)===Number(g.league.id)));
+ const hf=form(allowable(home.value),h.id,date),af=form(allowable(away.value),a.id,date);
+ // Only ask for optional standings when both sides have enough history.
+ if(hf.played<3||af.played<3)return {status:'insufficientData',picks:[]};
+ const standings=await api('/standings?league='+g.league.id+'&season='+g.league.season,key).catch(()=>[]);
+ const hr=ranks(standings,h.id),ar=ranks(standings,a.id);
 
-export function analysisFailure(error){
- const message=String(error?.message||error);
- if(/API_PAUSED|HTTP 429|rate.limit|too many|quota|requests.limit/i.test(message))return {status:503,error:'Anbieter-Anfragelimit erreicht. Die Analyse wird nach einer Pause erneut versucht.',code:'PROVIDER_LIMIT',retryAfter:90};
- if(/HTTP 401|HTTP 403|subscription|access|plan/i.test(message))return {status:502,error:'Anbieterzugang für diesen Datenabruf nicht freigeschaltet. Zugang oder Abonnement beim Anbieter prüfen.',code:'PROVIDER_ACCESS'};
- if(/timeout|abort|HTTP 5\d\d|fetch failed/i.test(message))return {status:503,error:'Datenanbieter vorübergehend nicht erreichbar. Erneuter Versuch folgt.',code:'PROVIDER_TEMPORARY',retryAfter:15};
- return {status:502,error:'Analyse fehlgeschlagen. Bitte später erneut versuchen.',code:'ANALYSIS_FAILED'};
+
+ const homeRate=hf.last5Points/Math.max(1,hf.last5Played*3),awayRate=af.last5Points/Math.max(1,af.last5Played*3);
+ // Empirical pre-match Poisson estimate. Venue splits, season form and recent games
+ // are shrunk toward neutral scoring rates to guard against small samples.
+ const shrunk=(venue,overall,venueCount,recent)=>{
+   const base=Number.isFinite(overall)?overall:1.3;
+   const local=venueCount>=3&&Number.isFinite(venue)?venue:base;
+   const measured=.58*local+.28*base+.14*(Number.isFinite(recent)?recent:base);
+   const reliability=Math.min(1,(hf.played+af.played)/28);
+   return measured*reliability+1.3*(1-reliability);
+ };
+ const hAttack=shrunk(hf.homeScored,hf.scored,hf.homePlayed,hf.last5Scored);
+ const aDefence=shrunk(af.awayConceded,af.conceded,af.awayPlayed,af.last5Conceded);
+ const aAttack=shrunk(af.awayScored,af.scored,af.awayPlayed,af.last5Scored);
+ const hDefence=shrunk(hf.homeConceded,hf.conceded,hf.homePlayed,hf.last5Conceded);
+ const bound=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+ let lambdaHome=bound((hAttack*.52+aDefence*.48)*1.06,.25,3.6);
+ let lambdaAway=bound((aAttack*.52+hDefence*.48)*.95,.25,3.6);
+ // When a separately authorized, reliably mapped second source is configured,
+ // require reasonable agreement rather than blindly increasing a prediction score.
+ const externalHome=externalTeamForm(additional,h.name,g.league.id,date,g.league.name,g.league.country),externalAway=externalTeamForm(additional,a.name,g.league.id,date,g.league.name,g.league.country);
+ if(externalHome&&externalAway){lambdaHome=bound(lambdaHome*.85+(externalHome.scored+externalAway.conceded)/2*.15,.25,3.6);lambdaAway=bound(lambdaAway*.85+(externalAway.scored+externalHome.conceded)/2*.15,.25,3.6);}
+ const independentFixture=independent?.fixtures?.get(String(g.fixture.id))||null;
+ if(independentFixture){
+   if(Math.abs(lambdaHome-independentFixture.expectedHomeGoals)>1.25||
+      Math.abs(lambdaAway-independentFixture.expectedAwayGoals)>1.25)
+     return {status:'sourceConflict',picks:[]};
+   lambdaHome=bound(lambdaHome*.75+independentFixture.expectedHomeGoals*.25,.25,3.6);
+   lambdaAway=bound(lambdaAway*.75+independentFixture.expectedAwayGoals*.25,.25,3.6);
+ }
+ const poisson=(n,lambda)=>{let p=Math.exp(-lambda);for(let k=1;k<=n;k++)p*=lambda/k;return p};
+ let probHome=0,probDraw=0,probAway=0,weight=0;
+ for(let x=0;x<=9;x++)for(let y=0;y<=9;y++){
+  const p=poisson(x,lambdaHome)*poisson(y,lambdaAway);
+  weight+=p;if(x>y)probHome+=p;else if(x===y)probDraw+=p;else probAway+=p;
+ }
+ if(!(weight>.98))return {status:'insufficientData',picks:[]};
+ probHome/=weight;probDraw/=weight;probAway/=weight;
+ const winProbs={home:probHome,draw:probDraw,away:probAway};
+ const drawRate=(hf.drawRate+af.drawRate)/2;
+ const picks=[];
+ if(market==='win'){
+  if(Math.abs(probHome-probAway)>.001){
+   const home=probHome>probAway,probability=home?probHome:probAway;
+   picks.push({type:home?'Heimsieg':'Auswärtssieg',team:(home?'1 · ':'2 · ')+(home?h.name:a.name),
+    score:Math.round(probability*100),modelProbability:Math.round(probability*1000)/10,
+    reason:'Erwartete Tore Heim/Gast '+lambdaHome.toFixed(2)+' / '+lambdaAway.toFixed(2)+' · Form aus '+hf.played+' und '+af.played+' Spielen.'});
+  }
+ }else{
+  const score=100*(.80*probDraw+.15*drawRate+.05*(1-Math.abs(homeRate-awayRate)));
+  picks.push({type:'Unentschieden',team:'X',score:Math.round(score),modelProbability:Math.round(probDraw*1000)/10,
+   reason:'Erwartete Tore Heim/Gast '+lambdaHome.toFixed(2)+' / '+lambdaAway.toFixed(2)+' · Remisanteil der letzten Spiele '+Math.round(drawRate*100)+' %.'});
+ const homeUnderdog=hr&&ar?Number(hr.rank)>=Number(ar.rank)+3:probHome+.15<probAway&&probHome<.4;
+ const awayUnderdog=hr&&ar?Number(ar.rank)>=Number(hr.rank)+3:probAway+.15<probHome&&probAway<.4;
+ // Outsiders are identified from standings or model strength differences.
+ // Home/away momentum must support an upset; no purely high-price bets.
+ if((homeUnderdog)&&hf.homePlayed>=3&&af.awayPlayed>=3&&hf.homePoints>=1.35&&hf.last5Points>=6&&probHome>=.21){
+  const momentum=hf.homePoints-af.awayPoints;
+  if(momentum>=.1){
+   const rating=Math.min(84,42+(probHome-.21)*110+Math.min(8,momentum*8));
+   picks.push({type:'Außenseiter-Sieg',team:'1 · '+h.name,score:Math.round(rating),modelProbability:Math.round(probHome*1000)/10,
+    reason:'Tormodell Heimsieg '+Math.round(probHome*100)+' % (unkalibriert) · Heimform '+hf.homePoints.toFixed(2)+' gegen Auswärtsform '+af.awayPoints.toFixed(2)+' Pkt/Spiel · '+(hr&&ar?'Tabelle '+hr.rank+'/'+ar.rank:'Ohne verfügbare Ligatabelle')});
+  }
+ }
+ if((awayUnderdog)&&af.awayPlayed>=3&&hf.homePlayed>=3&&af.awayPoints>=1.35&&af.last5Points>=6&&probAway>=.19){
+  const momentum=af.awayPoints-hf.homePoints;
+  if(momentum>=.1){
+   const rating=Math.min(84,40+(probAway-.19)*115+Math.min(8,momentum*8));
+   picks.push({type:'Außenseiter-Sieg',team:'2 · '+a.name,score:Math.round(rating),modelProbability:Math.round(probAway*1000)/10,
+    reason:'Tormodell Auswärtssieg '+Math.round(probAway*100)+' % (unkalibriert) · Auswärtsform '+af.awayPoints.toFixed(2)+' gegen Heimform '+hf.homePoints.toFixed(2)+' Pkt/Spiel · '+(hr&&ar?'Tabelle '+hr.rank+'/'+ar.rank:'Ohne verfügbare Ligatabelle')});
+  }
+ }
+ }
+ return {status:picks.length?'candidate':'noSignal',picks:picks.map(p=>{
+  // Poisson estimate is uncalibrated; H2H remains descriptive rather than an additive probability.
+  // An analysis index of 100 could be mistaken for certainty; avoid that visual implication.
+  return {...p,dataQuality:provisional,country:g.league.country,score:Math.max(0,Math.min(88,p.score)),externalForm:externalHome&&externalAway?{sources:[...new Set([...externalHome.sources,...externalAway.sources])],homeMatches:externalHome.played,awayMatches:externalAway.played,weight:.15}:null,independentEvidence:!!independentFixture,teamIds:{home:h.id,away:a.id},fixtureId:g.fixture.id,match:h.name+' – '+a.name,league:g.league.name,kickoff:g.fixture.date,homeForm:hf,awayForm:af,table:{home:hr,away:ar},goalModel:{home:lambdaHome,away:lambdaAway,probabilities:winProbs},h2h:null};
+ }).sort((x,y)=>y.score-x.score)};
 }
 export default async function handler(req,res){
  res.setHeader('Cache-Control','s-maxage=900, stale-while-revalidate=300');
- const date=String(req.query?.date||''),allTips=req.query?.count==='all',count=allTips?100000:Number(req.query?.count||6),batched=req.query?.batch==='1',offset=Number(req.query?.offset||0),scanAt=Number(req.query?.scanAt||Date.now());
- if(!Number.isFinite(scanAt)||scanAt<0||scanAt>Date.now()+60000)return res.status(400).json({error:'Ungültiger Analysezeitpunkt'});
- if(!Number.isInteger(offset)||offset<0)return res.status(400).json({error:'Ungültiger Analysefortschritt'});
- if(!allTips&&(!Number.isInteger(count)||count<6||count>20))return res.status(400).json({error:'6–20 Auswahlen wählen'});
+ const date=String(req.query?.date||''),count=Number(req.query?.count||6);
+ const market=String(req.query?.market||'draw');
+ if(!['draw','win'].includes(market))return res.status(400).json({error:'Unbekannte Auswahl'});
+ if(!Number.isInteger(count)||count<(market==='win'?1:6)||count>20)return res.status(400).json({error:'6–20 Auswahlen wählen'});
  if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return res.status(400).json({error:'Ungültiges Datum'});
  const key=process.env.API_SPORTS_KEY;
  if(!key)return res.status(200).json({configured:false,picks:[],notice:'API-Sports-Zugang fehlt.'});
  try{
-  const independent={configured:false,available:false,fixtures:new Map()},additional={providers:[]};
-  // Analyse only Matchday's configured adult competitions; retain the established
-  // draw/outsider eligibility rules and never scan unrelated worldwide fixtures.
-  const fixtures=(await api('/fixtures?date='+date+'&timezone=Europe%2FBerlin',key))
-   .filter(g=>isScorerCompetition(g.league)&&isDrawFixture(g)&&g.fixture?.status?.short==='NS'&&Date.parse(g.fixture?.date)>scanAt&&g.teams?.home?.id&&g.teams?.away?.id);
-  // Only the app's configured competitions enter the scan.
+  const [independent,additional]=await Promise.all([getFlashscoreEvidence(date,'football'),getFootballEvidence(date)]);
+  const fixtures=(await api('/fixtures?date='+date+'&timezone=Europe%2FBerlin',key)).filter(g=>isDrawCompetition(g.league)&&(!Number(req.query?.league)||Number(g.league.id)===Number(req.query.league))&&g.fixture?.status?.short==='NS'&&Date.parse(g.fixture.date)>Date.now());
+  // Include all fixtures from the strict approved competition list, not only top-ranked leagues.
   const preferred=[78,79,135,39,61,140,307,2,3,1,4,5,88,94,40,136,62,141,203,179,180,113,114];
   const groups=new Map();
   for(const fixture of fixtures){
@@ -137,21 +209,33 @@ export default async function handler(req,res){
    const ai=preferred.indexOf(a),bi=preferred.indexOf(b);
    return (ai<0?999:ai)-(bi<0?999:bi)||a-b;
   });
-  // Keep each league together so adjacent batches reuse standings and histories.
-  // Keep every eligible fixture in the app's league selection.
-  let selected=order.flatMap(id=>groups.get(id));
-  const totalOrdered=selected.length;
-  if(batched)selected=selected.slice(offset,offset+12);
+  // All enabled competitions enter one common pool. Rotate over every league
+  // before requesting another fixture from a league; do not omit small leagues.
+  const selected=[];
+  while(order.some(id=>groups.get(id).length)){
+   for(const id of order){
+    const fixture=groups.get(id).shift();
+    if(fixture)selected.push(fixture);
+   }
+  }
   // Strict server budget avoids a 60-second HTTP timeout on busy days.
   // Unchecked fixtures remain visible as 'not_checked', never reported as analyzed.
   const results=new Array(selected.length);
-  const started=Date.now(),budgetMs=42000,maxWorkers=3;
+  const started=Date.now(),budgetMs=42000,maxWorkers=2;
   let next=0;
   await Promise.all(Array.from({length:Math.min(maxWorkers,selected.length)},async()=>{
    while(next<selected.length){
     if(Date.now()-started>budgetMs-12500||providerCooldownUntil>Date.now())break;
     const index=next++;
-    try{results[index]={status:'fulfilled',value:selected[index].fixture?.status?.short!=='NS'||Date.parse(selected[index].fixture.date)<=Date.now()?{status:'noSignal',picks:[]}:await evaluate(selected[index],key,date,independent,additional)}}
+    try{
+     const game=selected[index];
+     let result=await evaluate(game,key,date,independent,additional,market);
+     if(result.status==='insufficientData'||result.status==='providerError'){
+      const pick=await predictionPick(game,key,market).catch(()=>null);
+      if(pick)result={status:'candidate',picks:[pick]};
+     }
+     results[index]={status:'fulfilled',value:result};
+    }
     catch(reason){results[index]={status:'rejected',reason:String(reason?.message||reason).slice(0,160)}}
    }
   }));
@@ -177,28 +261,20 @@ export default async function handler(req,res){
   }
   diagnostics.errorReasons=[...errorGroups].sort((a,b)=>b[1]-a[1]).slice(0,6).map(([reason,count])=>({reason,count}));
   const preliminary=settledResults.filter(r=>r.status==='fulfilled').flatMap(r=>r.value?.picks||[]).sort((a,b)=>b.score-a.score);
-  const evidence=providerCooldownUntil>Date.now()?{candidates:preliminary.map(p=>({...p,dataQuality:'Vorläufig – nicht unabhängig bestätigt',providerPrediction:null,predictionsSource:null,injuriesAvailable:false,qualityFlags:['Anbieterpause: Zusatzprüfung ausgesetzt'],evidenceSources:['API-Sports: Tabelle/Form'],modelError:'Anbieterpause'})),screened:0,rejected:0,injuriesAvailable:false,predictionsAvailable:0}:await enrichCandidates(preliminary,key,date);
-  // Prefer additionally checked signals over model-only entries. Never let
-  // high-scoring provisional entries crowd out verified signals from the list.
-  const verifiedCandidates=[],provisionalCandidates=[],seenFixtures=new Set();
-  for(const pick of evidence.candidates){
-    if(seenFixtures.has(pick.fixtureId))continue;
-    seenFixtures.add(pick.fixtureId);
-    (pick.dataQuality==='Vorläufig – nicht unabhängig bestätigt'?provisionalCandidates:verifiedCandidates).push(pick);
-  }
-  const candidates=[...verifiedCandidates,...provisionalCandidates].slice(0,count);
-  const complete=verifiedCandidates.length>=count;
-  diagnostics.modelSignals=preliminary.length;
-  diagnostics.additionalChecks=evidence.screened;
-  diagnostics.rejectedByChecks=evidence.rejected;
-  diagnostics.additionalEvidence=verifiedCandidates.length;
-  diagnostics.provisional=provisionalCandidates.length;
-  let notice=!fixtures.length?'Keine kommenden Spiele aus den freigeschalteten Matchday-Ligen an diesem Tag.':complete?count+'er-Auswahl verfügbar. Index ist keine Gewinnwahrscheinlichkeit.':candidates.length?verifiedCandidates.length+' zusätzlich geprüfte und '+provisionalCandidates.length+' vorläufige Modellkandidaten. Für eine vollständige Kombi fehlen weitere geprüfte Auswahlen.':diagnostics.providerErrors?'Analyse unvollständig: Datenabruf eingeschränkt. Bitte später erneut versuchen.':diagnostics.insufficientData?'Für die geprüften Spiele fehlen ausreichende direkte Duelle oder Formdaten.':'Keine passenden Remis-/Außenseiter-Signale für diesen Tag.';
-  if(candidates.length&&diagnostics.providerErrors)notice+=' Datenabruf teilweise eingeschränkt.';
-  if(considered<fixtures.length)notice+=' Datenanbieter-Zeitbudget: '+considered+' von '+fixtures.length+' Spielen analysiert; übrige Spiele noch nicht geprüft.';
-  if(leagueCoverage.some(l=>l.leagueId===307))notice+=' Saudi Pro League im Prüfumfang enthalten.';
-  if(!verifiedCandidates.length&&provisionalCandidates.length)notice+=' Vorläufige Modellkandidaten sind nicht zusätzlich bestätigt.';
-  if(!preliminary.length&&considered>0)notice+=' Kein Spiel erfüllt bisher die Mindestkriterien des direkten Vergleichs und Formmodells.';
-  return res.status(200).json({configured:true,date,nextOffset:offset+considered,scanComplete:!batched||offset+considered>=totalOrdered,additionalProviders:additional.providers,picks:complete?verifiedCandidates:[],candidates,verifiedCandidates,provisionalCandidates,available:verifiedCandidates.length,complete,count,diagnostics,extraEvidence:{predictionMatches:evidence.predictionsAvailable,injuriesAvailable:evidence.injuriesAvailable},flashscoreEvidence:{configured:independent.configured,available:independent.available,matchedFixtures:settledResults.filter(r=>r.status==='fulfilled'&&r.value?.picks?.some(p=>p.independentEvidence)).length,issue:independent.issue||null},sources:['API-Sports: Spielplan, Form und H2H',...(evidence.predictionsAvailable?['API-Sports: Prognosen']:[]),...(evidence.injuriesAvailable?['API-Sports: Ausfälle']:[]),...(independent.available?['Autorisierter Flashscore-Datenfeed']:[])],leagueCoverage,coverageComplete:leagueCoverage.every(x=>x.status==='covered'),considered,totalFixtures:fixtures.length,updatedAt:new Date().toISOString(),notice});
- }catch(e){const {status,...failure}=analysisFailure(e);if(failure.retryAfter)res.setHeader('Retry-After',String(failure.retryAfter));return res.status(status).json(failure)}
+  const seen=new Set();
+  const candidates=preliminary.filter(p=>{
+   if(seen.has(p.fixtureId)||Date.parse(p.kickoff)<=Date.now())return false;
+   seen.add(p.fixtureId);return true;
+  }).slice(0,count);
+  const complete=candidates.length===count;
+  const provisionalCandidates=candidates.filter(p=>p.dataQuality===provisional);
+  const providerCandidates=candidates.filter(p=>p.dataQuality==='Anbieterprognose');
+  const notice=!fixtures.length?'Keine kommenden Spiele in den ausgewählten Wettbewerben.':
+   !candidates.length?diagnostics.providerErrors?'Spieldaten konnten nicht vollständig abgerufen werden.':'Für die kommenden Spiele fehlen verwertbare Form- oder Prognosedaten.':
+   candidates.length+' von '+count+' ausgewählt · '+provisionalCandidates.length+' vorläufige Modellkandidaten.';
+  return res.status(200).json({configured:true,date,market,additionalProviders:additional.providers,
+   picks:complete?candidates:[],candidates,verifiedCandidates:[],provisionalCandidates:candidates,
+   available:candidates.length,complete,count,diagnostics,leagueCoverage,coverageComplete:leagueCoverage.every(x=>x.status==='covered'),
+   considered,totalFixtures:fixtures.length,updatedAt:new Date().toISOString(),notice:notice+(providerCandidates.length?' Davon '+providerCandidates.length+' aus Anbieterprognosen.':'')});
+ }catch(e){return res.status(502).json({error:'Analyse derzeit nicht verfügbar',detail:String(e.message).slice(0,120)})}
 }

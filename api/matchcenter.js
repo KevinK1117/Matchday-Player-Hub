@@ -1,25 +1,21 @@
-import {currentFootballClub,footballTransfers} from '../lib/player-history.js';
+import {footballTransfers} from '../lib/player-history.js';
 import {footballReference} from '../lib/lineup-reference.js';
 import {getPlayerXg,summarizeLastFive} from '../lib/player-metrics.js';
 import {getFootballEvidence,externalTeamForm} from '../lib/football-evidence.js';
 import openliga from '../lib/openliga.js';
 import {isScorerCompetition} from '../public/competitions.js';
-const cache = new Map(), apiPending = new Map();
+const cache = new Map();
 const ROOT = 'https://v3.football.api-sports.io';
 async function api(path,key){
  const hit=cache.get(path);if(hit&&hit.until>Date.now())return hit.data;
- if(apiPending.has(path))return apiPending.get(path);
- const work=(async()=>{
  const r=await fetch(ROOT+path,{headers:{'x-apisports-key':key},signal:AbortSignal.timeout(14000)});
  if(!r.ok)throw Error('Sportdatenanbieter antwortet mit HTTP '+r.status);
  const body=await r.json();if(body.errors&&Object.keys(body.errors).length)throw Error('Sportdaten derzeit nicht verfügbar. Tarif, Tageslimit oder Anbieter prüfen.');
  const data=body.response||[];
  // Official XIs may appear shortly before kickoff; do not serve a five-minute-old
  // empty lineup from the server cache during the pre-match window.
- const ttl=path.startsWith('/odds/live?')?15000:/^\/fixtures\/(lineups|statistics|events)\?/.test(path)?20000:path.startsWith('/fixtures?id=')?20000:path.startsWith('/fixtures?date')?30000:300000;
+ const ttl=path.startsWith('/odds/live?')?15000:path.startsWith('/fixtures/lineups?')?20000:path.startsWith('/fixtures?id=')?20000:path.startsWith('/fixtures?date')?30000:300000;
  cache.set(path,{until:Date.now()+ttl,data});if(cache.size>200)cache.delete(cache.keys().next().value);return data;
- })().finally(()=>apiPending.delete(path));
- apiPending.set(path,work);return work;
 }
 const playerPending=new Map(),playerWaiters=[];let playerRequests=0;
 async function playerApi(path,key){
@@ -32,39 +28,30 @@ export default async function handler(req,res){
  res.setHeader('Cache-Control',['detail','lineups'].includes(String(req.query?.action||''))?'no-store, max-age=0':'s-maxage=30, stale-while-revalidate=15');
  const q=req.query||{},action=q.action||'fixtures';
  if(action==='openliga')return openliga(req,res);
- if(!['fixtures','clock','detail','table','player','squad','scorers','leagues','lineups','lineup-reference','liveodds','h2h-first-goal'].includes(action))return res.status(400).json({error:'Unbekannte Abfrage'});
+ if(!['fixtures','clock','detail','table','player','squad','scorers','leagues','lineups','lineup-reference','liveodds'].includes(action))return res.status(400).json({error:'Unbekannte Abfrage'});
  const date=String(q.date||'');
  if(action==='fixtures'&&(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date+'T12:00:00Z'))))return res.status(400).json({error:'Ungültiges Datum'});
- if(['clock','detail','lineups','lineup-reference','player','squad','liveodds','h2h-first-goal'].includes(action)&&!integer(q.id))return res.status(400).json({error:'Ungültige ID'});
+ if(['clock','detail','lineups','lineup-reference','player','squad','liveodds'].includes(action)&&!integer(q.id))return res.status(400).json({error:'Ungültige ID'});
  if(['table','player','squad','scorers'].includes(action)&&!/^20\d{2}$/.test(String(q.season)))return res.status(400).json({error:'Ungültige Saison'});
  if(['table','scorers'].includes(action)&&!integer(q.league))return res.status(400).json({error:'Ungültige Liga'});
  if(action==='player'&&q.team!=null&&!integer(q.team))return res.status(400).json({error:'Ungültige Team-ID'});
  const key=process.env.API_SPORTS_KEY;
- if(!key)return res.status(200).json({configured:false,data:null,notice:'API_SPORTS_KEY fehlt. API-Sports ist die primäre Fußball-Datenquelle.'});
+ if(!key)return res.status(200).json({configured:false,data:null,notice:'Sportdaten-Zugang fehlt. API_SPORTS_KEY in Vercel einrichten; die Demo lässt sich separat öffnen.'});
  try{
  let data;
  if(action==='clock'){data=(await api('/fixtures?id='+q.id,key))[0];if(!data||!isScorerCompetition(data.league))return res.status(404).json({error:'Spiel nicht gefunden'});}
  if(action==='leagues')data=(await api('/leagues?current=true',key)).filter(c=>isScorerCompetition({...c.league,country:c.country?.name})).map(c=>({id:c.league.id,name:c.league.name,country:c.country?.name,logo:c.league.logo,seasons:c.seasons}));
- if(action==='fixtures'){
-  // API-Sports is the sole primary fixture provider. Sportmonks fixture IDs
-  // cannot be used with the API-Sports player, lineup or H2H endpoints.
-  const dayFixtures=await api('/fixtures?date='+date+'&timezone=Europe%2FBerlin',key);
-  data=(q.scope==='all'?dayFixtures:dayFixtures.filter(g=>isScorerCompetition(g.league)))
-   .map(g=>({...g,dataProvider:'API-Sports'}));
- }
+ if(action==='fixtures')data=(await api('/fixtures?date='+date+'&timezone=Europe%2FBerlin',key)).filter(g=>isScorerCompetition(g.league));
  if(['table','scorers'].includes(action)){
  const competitions=await api('/leagues?id='+q.league,key);
  if(!competitions.some(c=>isScorerCompetition({...c.league,country:c.country?.name})))return res.status(400).json({error:'Nur Wettbewerbe aus der Matchday-Auswahlliste sind freigeschaltet'});
  if(action==='table')data=await api('/standings?league='+q.league+'&season='+q.season,key);
  }
  if(action==='player'){
- const transferTask=playerApi('/transfers?player='+q.id,key).then(rows=>({transferHistory:footballTransfers(rows),transferHistoryUnavailable:false})).catch(()=>({transferHistory:[],transferHistoryUnavailable:true}));
  const profiles=await playerApi('/players?id='+q.id+'&season='+q.season,key);
  const stats=profiles[0]?.statistics||[];
  if(q.team!=null&&!stats.some(s=>String(s.team?.id)===String(q.team)))return res.status(404).json({error:'Für dieses Team fehlen Spielerstatistiken'});
- const {transferHistory,transferHistoryUnavailable}=await transferTask;
- const currentClub=currentFootballClub(stats,transferHistory);
- const team=q.team!=null?Number(q.team):currentClub?.id;
+ const team=q.team!=null?Number(q.team):stats[0]?.team?.id;
  let recent=[],recentError=null;
  if(team){try{
  const fixtures=(await playerApi('/fixtures?team='+team+'&last=5&status=FT-AET-PEN',key)).filter(g=>isScorerCompetition(g.league)&&['FT','AET','PEN'].includes(g.fixture?.status?.short)&&Date.parse(g.fixture.date)<Date.now()).sort((a,b)=>Date.parse(b.fixture.date)-Date.parse(a.fixture.date)).slice(0,5);
@@ -72,7 +59,8 @@ export default async function handler(req,res){
  }catch{recentError='Letzte Spiele nicht verfügbar'}}
  let participation='Keine kommende Begegnung verfügbar';
  if(team){try{const next=(await playerApi('/fixtures?team='+team+'&next=1',key))[0];if(next){const lineups=await playerApi('/fixtures/lineups?fixture='+next.fixture.id,key);const side=lineups.find(s=>s.team?.id===team);participation=side?.startXI?.length===11?(side.startXI.some(p=>Number(p.player.id)===Number(q.id))?'Startelf bestätigt':'Nicht in bestätigter Startelf'):'Startelf noch nicht veröffentlicht';participation+=' · '+next.teams.home.name+' – '+next.teams.away.name;}}catch{participation='Startelfstatus nicht verfügbar'}}
- data={currentClub,transferHistory,transferHistoryUnavailable,profiles,recent,recentError,participation,recentSummary:summarizeLastFive(recent),xg:await getPlayerXg(q.id,'football',q.season),statisticsSource:'API-Sports',sportmonksSupplemented:[]};
+ let transferHistory=[],transferHistoryUnavailable=false;try{transferHistory=footballTransfers(await playerApi('/transfers?player='+q.id,key))}catch{transferHistoryUnavailable=true}
+ data={transferHistory,transferHistoryUnavailable,profiles,recent,recentError,participation,recentSummary:summarizeLastFive(recent),xg:await getPlayerXg(q.id,'football',q.season)};
  }
  if(action==='scorers')data=await api('/players/topscorers?league='+q.league+'&season='+q.season,key);
  if(action==='squad'){
@@ -131,39 +119,10 @@ export default async function handler(req,res){
   }
   data={fixtureId:Number(q.id),updatedAt:first?.update||null,blocked:!!first?.status?.blocked,available:!!first,offers};
  }
- if(action==='h2h-first-goal'){
-  const g=(await api('/fixtures?id='+q.id,key))[0];
-  if(!g||!isScorerCompetition(g.league))return res.status(404).json({error:'Begegnung nicht gefunden'});
-  const kickoff=Date.parse(g.fixture.date),homeId=g.teams.home.id,awayId=g.teams.away.id;
-  const history=await api('/fixtures/headtohead?h2h='+homeId+'-'+awayId+'&last=20',key);
-  const last=history.filter(h=>['FT','AET','PEN'].includes(h.fixture?.status?.short)&&Date.parse(h.fixture.date)<kickoff&&
-   [h.teams?.home?.id,h.teams?.away?.id].includes(homeId)&&[h.teams?.home?.id,h.teams?.away?.id].includes(awayId))
-   .sort((a,b)=>Date.parse(b.fixture.date)-Date.parse(a.fixture.date))[0];
-  if(!last){data={fixtureId:g.fixture.id,scorer:null,reason:'Kein abgeschlossener direkter Vergleich verfügbar'};}
-  else{
-   const events=await api('/fixtures/events?fixture='+last.fixture.id,key);
-   const goals=events.map((e,i)=>({...e,_order:i})).filter(e=>String(e.type||'').toLowerCase()==='goal')
-    .sort((a,b)=>(Number(a.time?.elapsed)||0)-(Number(b.time?.elapsed)||0)||
-     (Number(a.time?.extra)||0)-(Number(b.time?.extra)||0)||a._order-b._order);
-   const candidates=goals.flatMap((e,i)=>e.player?.id&&e.player?.name&&[homeId,awayId].includes(e.team?.id)&&!/own goal|eigentor|missed penalty|penalty shootout/i.test(String(e.detail||''))?[{scorer:{id:e.player.id,name:e.player.name,teamId:e.team.id,teamName:e.team.name},minute:e.time?.elapsed??null,goalOrder:i+1}]:[]);
-   const first=goals[0],own=/own goal|eigento?r/i.test(String(first?.detail||''));
-   const valid=first&&!own&&first.player?.id&&first.player?.name&&[homeId,awayId].includes(first.team?.id);
-   data={fixtureId:g.fixture.id,h2hFixtureId:last.fixture.id,h2hDate:last.fixture.date,candidates,
-    scorer:valid?{id:first.player.id,name:first.player.name,teamId:first.team.id,teamName:first.team.name}:null,
-    minute:first?.time?.elapsed??null,reason:!first?'Kein Torschussereignis im letzten H2H':own?'Erstes Tor war ein Eigentor':!valid?'Erster Torschütze nicht eindeutig zugeordnet':null,
-    source:'API-Sports · Spielereignisse'};
-  }
- }
  if(action==='detail'){
  const fixtures=await api('/fixtures?id='+q.id,key),g=fixtures[0];if(!g||!isScorerCompetition(g.league))return res.status(404).json({error:'Begegnung nicht gefunden'});
  const paths={stats:'/fixtures/statistics?fixture='+q.id,events:'/fixtures/events?fixture='+q.id,lineups:'/fixtures/lineups?fixture='+q.id,h2h:'/fixtures/headtohead?h2h='+g.teams.home.id+'-'+g.teams.away.id+'&last=10',homeRecent:'/fixtures?team='+g.teams.home.id+'&last=10&status=FT-AET-PEN',awayRecent:'/fixtures?team='+g.teams.away.id+'&last=10&status=FT-AET-PEN',table:'/standings?league='+g.league.id+'&season='+g.league.season};
- const formOnly=q.formOnly==='1';
- const requestedPaths=formOnly?{homeRecent:paths.homeRecent,awayRecent:paths.awayRecent}:paths;
- const evidenceDate=formOnly?null:new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date(g.fixture.date));
- const evidenceTask=formOnly?null:getFootballEvidence(evidenceDate).catch(()=>({providers:[]}));
- const entries=await Promise.all(Object.entries(requestedPaths).map(async([name,path])=>{try{const rows=await api(path,key);return [name,{data:['h2h','homeRecent','awayRecent'].includes(name)?rows.filter(x=>isScorerCompetition(x.league)):rows,error:null}]}catch{return [name,{data:[],error:'Daten nicht verfügbar'}]}}));
- if(formOnly)return res.status(200).json({configured:true,data:Object.fromEntries(entries),source:'API-Sports'});
- const extra=await evidenceTask;const externalForm={home:externalTeamForm(extra,g.teams.home.name,g.league.id,evidenceDate,g.league.name,g.league.country),away:externalTeamForm(extra,g.teams.away.name,g.league.id,evidenceDate,g.league.name,g.league.country),providers:extra.providers};data={fixture:g,externalForm,...Object.fromEntries(entries)};
+ const entries=await Promise.all(Object.entries(paths).map(async([name,path])=>{try{const rows=await api(path,key);return [name,{data:['h2h','homeRecent','awayRecent'].includes(name)?rows.filter(x=>isScorerCompetition(x.league)):rows,error:null}]}catch{return [name,{data:[],error:'Daten nicht verfügbar'}]}}));const evidenceDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date(g.fixture.date));const extra=await getFootballEvidence(evidenceDate);const externalForm={home:externalTeamForm(extra,g.teams.home.name,g.league.id,evidenceDate,g.league.name,g.league.country),away:externalTeamForm(extra,g.teams.away.name,g.league.id,evidenceDate,g.league.name,g.league.country),providers:extra.providers};data={fixture:g,externalForm,...Object.fromEntries(entries)};
  }
  return res.status(200).json({configured:true,data,source:'API-Sports',updatedAt:new Date().toISOString()});
  }catch{return res.status(502).json({error:'Sportdaten konnten nicht geladen werden. Bitte später erneut versuchen oder API-Tarif prüfen.'})}

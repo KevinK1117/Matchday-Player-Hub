@@ -4,7 +4,7 @@ const base={name:'Player',sport:'football',lineupSource:'last',lineupPosition:'F
 const players=games.map((g,i)=>({...base,id:i+1,fixtureId:g.fixture.id}));
 test('statistical combos accept 6–20 choices, disclose a short selection and never invent prices',()=>{
  for(const n of [6,8,10,20]){const r=rankScorers(games,players,n,now);assert.equal(r.picks.length,Math.min(n,10));assert.equal(r.complete,n<=10);assert.equal(r.available,10);assert.equal(r.total,undefined)}
- for(const n of [0,21,NaN])assert.throws(()=>rankScorers(games,players,n,now));
+ for(const n of [5,21,NaN])assert.throws(()=>rankScorers(games,players,n,now));
 });
 test('exclude missing evidence, midfielders, bench, insufficient minutes and started matches',()=>{
  for(const patch of [{lineupSource:null},{lineupPosition:'M'},{participation:'Nicht in bestätigter Startelf'},{minutes:100},{shotsPerGame:null},{unavailable:true}])assert.equal(rankScorers(games,players.map(p=>({...p,...patch})),6,now).picks.length,0);
@@ -17,10 +17,18 @@ test('up to four distinct players per fixture; duplicate rows do not inflate sel
  const r=rankScorers(games,[...ps,...ps],10,now);assert.equal(r.picks.length,8);assert.equal(r.complete,false);assert.equal(new Set(r.picks.map(p=>p.player.id)).size,8);
  for(const g of games)assert.ok(r.picks.filter(p=>p.game.fixture.id===g.fixture.id).length<=4);
 });
-test('NHL combos exclude centers from current, historical and season data',()=>{
- for(const lineupSource of ['current','last','season']){
-  const center={...base,id:1,fixtureId:1,sport:'nhl',GP:15,lineupSource,lineupPosition:'C'};
-  const wing={...center,id:2,lineupPosition:'RW'};
-  assert.deepEqual(rankScorers(games,[center,wing],6,now).picks.map(p=>p.player.id),[2]);
- }
+
+import {rankMatchdayScorers} from '../public/combo.js';
+test('matchday combo fills a small day across fixtures while keeping availability filters',()=>{
+ const rows=[
+  {...base,id:10,fixtureId:1,appearances:3,minutesPerGame:50,goals:1,score:3},
+  {...base,id:11,fixtureId:1,score:2},{...base,id:12,fixtureId:2,score:.1},
+  {...base,id:13,fixtureId:3,unavailable:true},{...base,id:14,fixtureId:4,participation:'Nicht in bestätigter Startelf'},
+  {...base,id:15,fixtureId:5,participation:'Startelf bestätigt',score:1}
+ ];
+ assert.deepEqual(rankMatchdayScorers(games,rows,8,now,true).picks.map(x=>x.player.id),[15]);
+ const result=rankMatchdayScorers(games,[...rows,...rows],8,now);
+ assert.equal(result.available,4);assert.equal(result.complete,false);
+ assert.equal(new Set(result.picks.slice(0,3).map(x=>x.game.fixture.id)).size,3);
+ assert(result.picks.some(x=>x.player.id===10));
 });

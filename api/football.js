@@ -1,28 +1,9 @@
-import {footballH2h} from '../lib/football-h2h.js';
 import {footballReference,scorerRole} from '../lib/lineup-reference.js';
 import {getFootballEvidence,externalTeamForm} from '../lib/football-evidence.js';
 import {isScorerCompetition} from '../public/competitions.js';
 import {getFlashscoreEvidence} from '../lib/flashscore-evidence.js';
 const ROOT='https://v3.football.api-sports.io';
-const providerCache=new Map();
-const providerPending=new Map();
-async function api(path,key){
- const cached=providerCache.get(path);
- if(cached&&cached.until>Date.now())return cached.data;
- if(providerPending.has(path))return providerPending.get(path);
- const job=(async()=>{
-  const r=await fetch(ROOT+path,{headers:{'x-apisports-key':key},signal:AbortSignal.timeout(16000)});
-  if(!r.ok)throw Error('API-Sports HTTP '+r.status);
-  const j=await r.json();
-  if(j.errors&&(Array.isArray(j.errors)?j.errors.length:Object.keys(j.errors).length))throw Error('API-Sports: '+JSON.stringify(j.errors).slice(0,140));
-  const data=j.response||[];
-  providerCache.set(path,{data,until:Date.now()+900000});
-  if(providerCache.size>250)providerCache.delete(providerCache.keys().next().value);
-  return data;
- })();
- providerPending.set(path,job);
- try{return await job}finally{providerPending.delete(path)}
-}
+async function api(path,key){const r=await fetch(ROOT+path,{headers:{'x-apisports-key':key},signal:AbortSignal.timeout(16000)});if(!r.ok)throw Error('API-Sports HTTP '+r.status);const j=await r.json();if(j.errors && (Array.isArray(j.errors)?j.errors.length:Object.keys(j.errors).length))throw Error('API-Sports: '+JSON.stringify(j.errors).slice(0,140));return j.response||[]}
 // Optional licensed xG provider JSON adapter; keyed by API-Sports fixture and player IDs.
 // Example response: {"players":[{"fixtureId":123,"playerId":456,"xG":0.72,"minutes":80}]}
 async function xgFeed(date) {
@@ -39,13 +20,12 @@ async function xgFeed(date) {
 }
 const safeDate=s=>/^\d{4}-\d{2}-\d{2}$/.test(s);
 export default async function handler(req,res){res.setHeader('Cache-Control','s-maxage=900, stale-while-revalidate=300');const key=process.env.API_SPORTS_KEY;if(!key)return res.status(200).json({configured:false,games:[],players:[],eligible:0,notice:'API_SPORTS_KEY fehlt. Bitte als verschlüsselte Vercel-Umgebungsvariable setzen. Keine Daten erfunden.'});const date=String(req.query.date||'');if(!safeDate(date))return res.status(400).json({error:'Ungültiges Datum'});const count=Math.max(6,Math.min(20,Number(req.query.count)||8));const confirmedOnly=req.query.confirmed==='1';try{
-const seasonRanking=req.query.ranking==='season-goals';
-const additional=seasonRanking?null:await getFootballEvidence(date);
-const fixtures=await api('/fixtures?date='+date+'&timezone=Europe%2FBerlin',key);const filtered=fixtures.filter(x=>isScorerCompetition(x.league));const allGames=filtered.map(x=>({dataProvider:'API-Sports',id:x.fixture.id,league:x.league.name,leagueId:x.league.id,country:x.league.country,season:x.league.season,home:x.teams.home.name,away:x.teams.away.name,homeId:x.teams.home.id,awayId:x.teams.away.id,start:x.fixture.date,status:x.fixture.status?.short,homeGoals:x.goals.home,awayGoals:x.goals.away}));
+const additional=await getFootballEvidence(date);
+const fixtures=await api('/fixtures?date='+date+'&timezone=Europe%2FBerlin',key);const filtered=fixtures.filter(x=>isScorerCompetition(x.league));const allGames=filtered.map(x=>({id:x.fixture.id,league:x.league.name,leagueId:x.league.id,country:x.league.country,season:x.league.season,home:x.teams.home.name,away:x.teams.away.name,homeId:x.teams.home.id,awayId:x.teams.away.id,start:x.fixture.date,status:x.fixture.status?.short,homeGoals:x.goals.home,awayGoals:x.goals.away}));
 if(!allGames.length)return res.status(200).json({configured:true,games:[],players:[],allPlayers:[],coverage:[],eligible:0,notice:'Keine freigeschalteten Spiele am gewählten Datum.',updatedAt:new Date().toISOString()});
 const preferred=[78,79,81,135,39,61,140,307,2,3,1,4,5,88,94,40,136,62,141,203,179,180,113,114,82];
 const wantedLeague=Number(req.query.league||0);
-const future=allGames.filter(g=>g.status==='NS'&&Date.parse(g.start)>Date.now()+300000);
+const future=allGames.filter(g=>g.status==='NS'&&Date.parse(g.start)>Date.now());
 const relevant=wantedLeague?future.filter(g=>g.leagueId===wantedLeague):future;
 const priorityIndex=id=>{const at=preferred.indexOf(id);return at<0?1000:at};
 const leagueIds=[...new Set(relevant.map(g=>g.leagueId))].sort((a,b)=>priorityIndex(a)-priorityIndex(b)||a-b);
@@ -83,7 +63,7 @@ const leagueOrder=[...buckets.keys()].sort((a,b)=>{
 });
 const missingSelection=[];
 // Distribute additional team-stat lookups fairly across every league; no league is excluded.
-const maxTeamLookups=Math.min(8,leagueOrder.length);
+const maxTeamLookups=Math.min(40,Math.max(16,leagueOrder.length*2));
 while(missingSelection.length<maxTeamLookups&&leagueOrder.some(id=>buckets.get(id).length)){
  for(const id of leagueOrder){
   const next=buckets.get(id).shift();
@@ -104,15 +84,25 @@ if(missingSelection.length){
 }
 // Head-to-head is evaluated only on finished meetings between these exact clubs.
 // No H2H record means no evidence of superiority, not an assumed win.
-const h2hGames=seasonRanking?[]:games.filter(g=>g.status==='NS'&&Date.parse(g.start)>Date.now()).slice(0,8);
-const h2hResults=await Promise.allSettled(h2hGames.map(async g=>({id:g.id,homeId:g.homeId,awayId:g.awayId,start:g.start,rows:await api('/fixtures/headtohead?h2h='+g.homeId+'-'+g.awayId+'&last=8',key)})));
+const h2hGames=games.slice(0,24);
+const h2hResults=await Promise.allSettled(h2hGames.map(async g=>({id:g.id,homeId:g.homeId,awayId:g.awayId,rows:await api('/fixtures/headtohead?h2h='+g.homeId+'-'+g.awayId+'&last=8',key)})));
 const h2hByFixture=new Map();
 for(const result of h2hResults){
  if(result.status!=='fulfilled')continue;
- const {id,homeId,awayId,start,rows}=result.value;
- h2hByFixture.set(id,footballH2h(rows,homeId,awayId,Date.parse(start)));
+ const {id,homeId,awayId,rows}=result.value;
+ const finished=(Array.isArray(rows)?rows:[]).filter(x=>['FT','AET','PEN'].includes(x.fixture?.status?.short)&&Number.isFinite(Number(x.goals?.home))&&Number.isFinite(Number(x.goals?.away)));
+ let homeWins=0,awayWins=0,draws=0;
+ for(const x of finished){
+  const homeGoals=Number(x.goals.home),awayGoals=Number(x.goals.away);
+  if(homeGoals===awayGoals){draws++;continue}
+  const winner=homeGoals>awayGoals?Number(x.teams?.home?.id):Number(x.teams?.away?.id);
+  if(winner===Number(homeId))homeWins++;
+  else if(winner===Number(awayId))awayWins++;
+ }
+ const superiorTeamId=finished.length>=3&&homeWins!==awayWins?(homeWins>awayWins?Number(homeId):Number(awayId)):null;
+ h2hByFixture.set(id,{played:finished.length,homeWins,awayWins,draws,superiorTeamId});
 }
-const playerByKey=new Map();for(const result of results){if(result.status!=='fulfilled')continue;const {league,rows}=result.value;for(const item of rows){for(const stat of item.statistics||[]){const matching=games.filter(g=>(g.leagueId===league||cupTeams.has(Number(stat.team?.id))&&cupGames.some(c=>c.id===g.id))&&(g.homeId===stat.team?.id||g.awayId===stat.team?.id));if(!matching.length)continue;const played=Number(stat.games?.appearences||0),minutes=Number(stat.games?.minutes||0),goals=Number(stat.goals?.total||0),shots=stat.shots?.on==null?null:Number(stat.shots.on),penalties=Number(stat.penalty?.scored||0);if(!played)continue;for(const g of matching){const k=g.id+':'+item.player.id;const player={id:item.player.id,name:item.player.name,team:stat.team.name,teamId:stat.team.id,position:stat.games?.position||null,opponent:g.homeId===stat.team.id?g.away:g.home,fixtureId:g.id,league:g.league,statisticsLeagueId:stat.league?.id||league,statisticsSource:(stat.league?.id||league)===g.leagueId?'Wettbewerbsstatistik':'Ligastatistik als Pokal-/Europapokal-Grundlage',goals,appearances:played,minutes,minutesPerGame:minutes/played,goalsPerGame:goals/played,totalShots:stat.shots?.total??null,shotsPerGame:shots===null?null:shots/played,penaltyGoals:penalties,xG:null,xG90:null,participation:'Nicht bestätigt',photo:item.player.photo,score:(goals/played)*5+(shots===null?0:shots/played)*1.7+(minutes/played)/90+penalties*.04};const previous=playerByKey.get(k);if(seasonRanking)player.domesticLeagueStats=stat.league?.type==='League';const preferLeague=seasonRanking&&previous&&player.domesticLeagueStats!==previous.domesticLeagueStats;if(!previous||(preferLeague?player.domesticLeagueStats:previous.appearances<player.appearances))playerByKey.set(k,player)}}}}
+const playerByKey=new Map();for(const result of results){if(result.status!=='fulfilled')continue;const {league,rows}=result.value;for(const item of rows){for(const stat of item.statistics||[]){const matching=games.filter(g=>(stat.league?.season==null||Number(stat.league.season)===Number(g.season))&&(g.leagueId===league||cupTeams.has(Number(stat.team?.id))&&cupGames.some(c=>c.id===g.id))&&(g.homeId===stat.team?.id||g.awayId===stat.team?.id));if(!matching.length)continue;const played=Number(stat.games?.appearences||0),minutes=Number(stat.games?.minutes||0),goals=Number(stat.goals?.total||0),shots=stat.shots?.on==null?null:Number(stat.shots.on),penalties=Number(stat.penalty?.scored||0);if(!played)continue;for(const g of matching){const k=g.id+':'+item.player.id;const player={id:item.player.id,name:item.player.name,team:stat.team.name,teamId:stat.team.id,position:stat.games?.position||null,opponent:g.homeId===stat.team.id?g.away:g.home,fixtureId:g.id,league:g.league,statisticsLeagueId:stat.league?.id||league,statisticsSource:(stat.league?.id||league)===g.leagueId?'Wettbewerbsstatistik':'Ligastatistik als Pokal-/Europapokal-Grundlage',goals,appearances:played,minutes,minutesPerGame:minutes/played,goalsPerGame:goals/played,totalShots:stat.shots?.total??null,shotsPerGame:shots===null?null:shots/played,penaltyGoals:penalties,xG:null,xG90:null,participation:'Nicht bestätigt',photo:item.player.photo,score:(goals/played)*5+(shots===null?0:shots/played)*1.7+(minutes/played)/90+penalties*.04};if(!playerByKey.has(k)||playerByKey.get(k).appearances<player.appearances)playerByKey.set(k,player)}}}}
 // Official lineups are returned only when the provider has published them.
 const lineupCandidates=games.filter(g=>{
  const gap=Date.parse(g.start)-Date.now();
@@ -136,10 +126,9 @@ for(const p of playerByKey.values()){
  const current=lineups.get(p.fixtureId)?.sides.find(s=>Number(s.teamId)===Number(p.teamId)&&s.starters.length===11);
  const ref=references.get(p.teamId);
  const slot=current?current.starters.find(s=>String(s.id)===String(p.id)):ref?.side.startXI.find(s=>String(s.player?.id)===String(p.id))?.player;
- p.inLineup=Boolean(slot);
  p.lineupPosition=slot?.position||slot?.pos||(!current&&!ref?p.position:null);p.lineupSource=current?'current':ref?'last':'season';
  p.lineupReferenceDate=current?null:ref?.date||null;
- if(!seasonRanking&&req.query.formOnly!=='1'&&!scorerRole(p,'football'))p.exclusionReason='Kein Stürmer in verfügbarer Aufstellung';
+
 }
 let injuries=[],injuriesAvailable=false,injuryError=null;
 try{injuries=await api('/injuries?date='+date,key);injuriesAvailable=true;}
@@ -162,11 +151,6 @@ for(const p of playerByKey.values()){
    else if(/questionable/i.test(type)){p.questionable=true;p.participation=l?.confirmedTeams?.has(Number(p.teamId))&&l.ids.has(p.id)?'Startelf bestätigt':'Einsatz fraglich';}
   }
 
-}
-if(seasonRanking){
- const allPlayers=[...playerByKey.values()].filter(p=>p.inLineup&&!p.unavailable&&!p.questionable&&
-  independent.players.get(String(p.fixtureId)+':'+String(p.id))?.status!=='out');
- return res.status(200).json({configured:true,allPlayers,updatedAt:new Date().toISOString()});
 }
 let xgInfo='Keine xG-Datenquelle konfiguriert';
 try{
@@ -207,7 +191,6 @@ for(const r of defensiveResults){
 for(const p of playerByKey.values()){
   const h2h=h2hByFixture.get(p.fixtureId);
   p.h2h=h2h||null;
-  if(req.query.formOnly!=='1'&&h2h?.superiorTeamId&&Number(p.teamId)!==h2h.superiorTeamId){p.exclusionReason='Gegnerteam hat mehr H2H-Siege';continue;}
   const lineup=lineups.get(p.fixtureId);
   const corroboration=independent.players.get(String(p.fixtureId)+':'+String(p.id))||null;
   if(corroboration){
@@ -215,7 +198,7 @@ for(const p of playerByKey.values()){
     p.externalXG90=corroboration.xG90;
     p.externalShotsOnTarget90=corroboration.shotsOnTarget90;
     p.externalExpectedMinutes=corroboration.expectedMinutes;
-    if(corroboration.status==='out'||corroboration.status==='confirmed_bench'&&lineup?.confirmedTeams?.has(Number(p.teamId)))
+    if(corroboration.status==='out'||corroboration.status==='confirmed_bench')
       {p.unavailable=true;p.participation='Extern als Ausfall/Bank gemeldet';}
     else if(corroboration.status==='doubtful'&&!lineup?.confirmedTeams?.has(Number(p.teamId))){p.questionable=true;p.participation='Einsatz fraglich';}
     if(p.xG90==null&&corroboration.xG90!=null){p.xG90=corroboration.xG90;p.xGSource='Autorisierter Flashscore-Datenfeed';}
@@ -245,21 +228,24 @@ for(const p of playerByKey.values()){
       p.score*=1+Math.max(-.10,Math.min(.10,difference*.08));
     }
     if(corroboration?.expectedMinutes!=null){
-      if(req.query.formOnly!=='1'&&corroboration.expectedMinutes<45)p.exclusionReason='Zu geringe erwartete Einsatzzeit laut Zusatzquelle';
+      if(corroboration.expectedMinutes<45)p.exclusionReason='Zu geringe erwartete Einsatzzeit laut Zusatzquelle';
       else if(corroboration.expectedMinutes<65)p.score*=.78;
     }
-    if((p.minutesPerGame||0)<45)p.exclusionReason='Zu geringe durchschnittliche Einsatzzeit';
-    if(!Number.isFinite(p.appearances)||p.appearances<3)p.exclusionReason='Zu wenige dokumentierte Saisoneinsätze';
-    if(!Number.isFinite(p.goals)||!Number.isFinite(p.minutes))p.exclusionReason='Unvollständige Spielerstatistik';
+
     p.score=Math.max(0,p.score);
   
   }
 }
-let players=[...playerByKey.values()].filter(p=>!p.exclusionReason&&Number.isFinite(p.score)).sort((a,b)=>b.score-a.score||b.minutesPerGame-a.minutesPerGame);if(confirmedOnly){ // Upcoming games have no officially confirmed lineup in this API response.
-players=players.filter(p=>p.participation==='Startelf bestätigt');}
+const healthy=[...playerByKey.values()].filter(p=>!p.exclusionReason&&Number.isFinite(p.score));
+let players=healthy.filter(p=>scorerRole(p,'football')&&p.minutesPerGame>=45&&
+ (!p.h2h?.superiorTeamId||Number(p.teamId)===Number(p.h2h.superiorTeamId)))
+ .sort((a,b)=>b.score-a.score||b.minutesPerGame-a.minutesPerGame);
+if(confirmedOnly)players=players.filter(p=>p.participation==='Startelf bestätigt');
+const homePool=new Set(players);
+const comboAlternatives=healthy.filter(p=>!homePool.has(p)&&(!confirmedOnly||p.participation==='Startelf bestätigt'))
+ .map(p=>p.lineupPosition?p:{...p,lineupPosition:p.position,lineupSource:'season'});
 // Spread initial candidates across matches, then fill any remaining places globally.
-const comboPlayers=players.filter(p=>p.inLineup);
-const picked=[];const seen=new Set();for(const g of games){const p=comboPlayers.find(p=>p.fixtureId===g.id&&!seen.has(p.id));if(p&&picked.length<count){picked.push(p);seen.add(p.id)}}for(const p of comboPlayers){if(picked.length>=count)break;if(!seen.has(p.id)){picked.push(p);seen.add(p.id)}}
+const picked=[];const seen=new Set();for(const g of games){const p=players.find(p=>p.fixtureId===g.id&&!seen.has(p.id));if(p&&picked.length<count){picked.push(p);seen.add(p.id)}}for(const p of players){if(picked.length>=count)break;if(!seen.has(p.id)){picked.push(p);seen.add(p.id)}}
 const lineupDisplay=games.map(g=>({fixtureId:g.id,confirmed:!!lineups.get(g.id)?.published,teams:lineups.get(g.id)?.sides||[]}));
 const failed=results.filter(r=>r.status==='rejected').length;
 
@@ -273,6 +259,6 @@ const coverage=coverageLeagues.map(([league,name,season])=>{
   players:[...new Set([...playerByKey.values()].filter(p=>leagueGames.some(g=>g.id===p.fixtureId)).map(p=>p.id))].length,
   status:!chosen.has(league)?'not_checked':results.some(r=>r.status==='fulfilled'&&r.value.league===league)?(teamIds.length===represented.length?'covered':'partial'):'unavailable'};
 }).filter(Boolean);
-res.status(200).json({configured:true,additionalProviders:additional.providers,games,eligible:comboPlayers.length,players:picked,allPlayers:players,lineupDisplay,requested:count,dataSources:[...(cupGames.length?['DFB-Pokal: Spieler-Leistungsdaten aus den deutschen Ligen als Ersatz bei unzureichenden Pokalstatistiken']:[]),'API-Sports: direkte Duelle (H2H, mindestens 3 abgeschlossene Spiele)' ,'API-Sports: Liga-Torschützenwerte',...(missingSelection.length?['API-Sports: zusätzliche Mannschafts-Statistikseiten']:[]),'API-Sports: veröffentlichte Startelf',...(injuriesAvailable?['API-Sports: Ausfälle']:[]),...(opponentStats.size?['API-Sports: Gegner-Defensivstatistik']:[]),...(process.env.XG_FEED_URL?['Externer xG-Feed (optional)']:[]),...(independent.available?['Autorisierter Flashscore-Datenfeed']:[])],coverage,h2hChecked:h2hByFixture.size,h2hRequested:h2hGames.length,coverageComplete:coverage.every(x=>x.status==='covered'),analyzedLeagues:chosen.size,totalEligibleLeagues:coverageLeagues.length,analyzedFixtures:games.length,allEligibleFixtures:future.length,dataQuality:{injuriesAvailable,injuryError,opponentTeamsChecked:statsKeys.length,defensiveStatsAvailable:opponentStats.size,additionalTeamPages:missingSelection.length,teamsWithoutPlayerData:coverage.reduce((n,x)=>n+x.teams-x.teamsWithPlayerData,0),flashscoreFeedConfigured:independent.configured,flashscoreFeedAvailable:independent.available,flashscoreMatchedPlayers:[...playerByKey.values()].filter(p=>p.independentEvidence).length,flashscoreIssue:independent.issue||null},updatedAt:new Date().toISOString(),notice:`Fußball: Bei belegtem H2H-Vorsprung nur Scorer des H2H-stärkeren Teams (letzte bis zu 8 Duelle, mindestens 3 abgeschlossen). Bei H2H-Gleichstand oder fehlenden Daten sind beide Teams zugelassen. Abdeckung wird je Liga ausgewiesen. Eine Begegnung im Kalender bedeutet nicht, dass Spieler dafür erfolgreich geprüft wurden. Spieler außerhalb veröffentlichter Startelf und Spieler mit durchschnittlich weniger als 45 Minuten werden aus Kandidaten ausgeschlossen. Kombi-Kandidaten brauchen einen Platz in der bestätigten Startelf oder in der Startelf des letzten Spiels. ${failed?'Einige Ligen konnten nicht geladen werden. ':''}${xgInfo}. Startelf wird ausschließlich bei veröffentlichten Aufstellungen bestätigt. Ohne verfügbare Quelle werden keine xG- oder Einsatzprognosen erfunden.`});
+res.status(200).json({configured:true,additionalProviders:additional.providers,games,eligible:players.length,players:picked,allPlayers:players,comboAlternatives,lineupDisplay,requested:count,dataSources:[...(cupGames.length?['DFB-Pokal: Spieler-Leistungsdaten aus den deutschen Ligen als Ersatz bei unzureichenden Pokalstatistiken']:[]),'API-Sports: direkte Duelle (H2H, mindestens 3 abgeschlossene Spiele)' ,'API-Sports: Liga-Torschützenwerte',...(missingSelection.length?['API-Sports: zusätzliche Mannschafts-Statistikseiten']:[]),'API-Sports: veröffentlichte Startelf',...(injuriesAvailable?['API-Sports: Ausfälle']:[]),...(opponentStats.size?['API-Sports: Gegner-Defensivstatistik']:[]),...(process.env.XG_FEED_URL?['Externer xG-Feed (optional)']:[]),...(independent.available?['Autorisierter Flashscore-Datenfeed']:[])],coverage,h2hChecked:h2hByFixture.size,h2hRequested:h2hGames.length,coverageComplete:coverage.every(x=>x.status==='covered'),analyzedLeagues:chosen.size,totalEligibleLeagues:coverageLeagues.length,analyzedFixtures:games.length,allEligibleFixtures:future.length,dataQuality:{injuriesAvailable,injuryError,opponentTeamsChecked:statsKeys.length,defensiveStatsAvailable:opponentStats.size,additionalTeamPages:missingSelection.length,teamsWithoutPlayerData:coverage.reduce((n,x)=>n+x.teams-x.teamsWithPlayerData,0),flashscoreFeedConfigured:independent.configured,flashscoreFeedAvailable:independent.available,flashscoreMatchedPlayers:[...playerByKey.values()].filter(p=>p.independentEvidence).length,flashscoreIssue:independent.issue||null},updatedAt:new Date().toISOString(),notice:`Fußball: Bei belegtem H2H-Vorsprung nur Scorer des H2H-stärkeren Teams (letzte bis zu 8 Duelle, mindestens 3 abgeschlossen). Bei H2H-Gleichstand oder fehlenden Daten sind beide Teams zugelassen. Abdeckung wird je Liga ausgewiesen. Eine Begegnung im Kalender bedeutet nicht, dass Spieler dafür erfolgreich geprüft wurden. Spieler außerhalb veröffentlichter Startelf und Spieler mit durchschnittlich weniger als 45 Minuten werden aus Kandidaten ausgeschlossen. Dieser Filter ist kein Nachweis für einen kommenden Einsatz. ${failed?'Einige Ligen konnten nicht geladen werden. ':''}${xgInfo}. Startelf wird ausschließlich bei veröffentlichten Aufstellungen bestätigt. Ohne verfügbare Quelle werden keine xG- oder Einsatzprognosen erfunden.`});
 }catch(e){res.status(502).json({error:'Football API nicht erreichbar',detail:String(e.message)})}}
 
