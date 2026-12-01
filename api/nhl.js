@@ -1,4 +1,4 @@
-import {nhlNationalities} from '../lib/nhl-nationalities.js';
+import {nhlBirthCountries,fillNhlBirthCountries} from '../lib/nhl-nationalities.js';
 import {buildNhlLines, hasNhlLineup} from '../public/nhl-lines.js';
 import {nhlReference,scorerRole} from '../lib/lineup-reference.js';
 const ROOT='https://api-web.nhle.com/v1';
@@ -22,7 +22,7 @@ export default async function handler(req,res){
   const upcoming=games.filter(g=>['FUT','PRE','SCHEDULED'].includes(g.state));
   const clubs=[...new Set(upcoming.flatMap(g=>[g.home,g.away]))].filter(Boolean);
   const seasonYear=Number(date.slice(0,4))-(Number(date.slice(5,7))<7?1:0);
-  const nationalityRequest=nhlNationalities(String(seasonYear)+String(seasonYear+1));
+  const birthCountryRequest=nhlBirthCountries(String(seasonYear)+String(seasonYear+1));
   const clubStats=await Promise.allSettled(clubs.map(async club=>({club,data:await fetchJson('/club-stats/'+club+'/now')})));
   const players=[];
   for (let i=0;i<clubStats.length;i++){
@@ -36,11 +36,10 @@ export default async function handler(req,res){
     const expectedGoalsPerGame=shotsPerGame==null?0:shotsPerGame*Math.min(.20,adjustedRate);
     const ppRole=ppgoals==null?0:Math.min(.12,ppgoals/Math.max(gp,1)*.20);
     const score=expectedGoalsPerGame;
-    players.push({photo:p.headshot||null,id:p.playerId,firstName:value(p.firstName),lastName:value(p.lastName),name:[value(p.firstName),value(p.lastName)].filter(Boolean).join(' '),team:club,position:p.positionCode,GP:gp,goals,shots,ppgoals,goalsPerGame,shotsPerGame,score, xg:null,ppToi:null,toi:null});
+    players.push({photo:p.headshot||null,id:p.playerId,birthCountry:p.birthCountry||p.birthCountryCode||null,firstName:value(p.firstName),lastName:value(p.lastName),name:[value(p.firstName),value(p.lastName)].filter(Boolean).join(' '),team:club,position:p.positionCode,GP:gp,goals,shots,ppgoals,goalsPerGame,shotsPerGame,score, xg:null,ppToi:null,toi:null});
    }
   }
-  const nationalities=await nationalityRequest;
-  for(const p of players)p.nationality=nationalities.get(String(p.id))||null;
+  const birthCountryTask=birthCountryRequest.then(countries=>fillNhlBirthCountries(players,countries,fetchJson));
   // Additional official NHL source: standings provide opponent goals against per game.
   // Optional, so a temporary NHL API outage does not fabricate an easy/hard opponent.
   let opponentDefenseAvailable=false;
@@ -136,6 +135,7 @@ export default async function handler(req,res){
 
   // Never force a low-ranked scorer solely to represent every fixture.
   const picked=eligiblePlayers.slice(0,count);
+  await birthCountryTask;
   return res.status(200).json({date,games,players:picked,allPlayers:players,eligible:eligiblePlayers.length,requested:count,method:'Schussbasiertes Modell mit geglätteter Trefferquote, begrenzter Anpassung an jüngstes Schussvolumen und Gegner-Gegentore. Center und Außenstürmer zugelassen. Rangfolge und Poisson-Schätzung verwenden dieselbe erwartete Torrate; nicht kalibriert.',sources:['NHL Score API','NHL Club Stats API','NHL Player Game Logs',...(opponentDefenseAvailable?['NHL Official Standings: Gegentore']:[])],notice:'Teilnahme vor Spielbeginn nicht bestätigt. Letzte fünf Spiele nur soweit NHL API verfügbar; bei Limitierung fehlen einzelne Detailwerte. xG nicht verfügbar. Saisondurchschnitt ist aktueller API-Stand. Nur angesetzte Spiele und Spieler mit ausreichender Saisonstichprobe; keine erzwungene Spielverteilung.',issues:clubStats.filter(s=>s.status==='rejected').length,updatedAt:new Date().toISOString()});
  }catch(e){const limited=!!e.rateLimited;res.setHeader('Retry-After',limited?'180':'30');return res.status(limited?503:502).json({error:limited?'NHL API Anfragelimit erreicht':'NHL-Daten konnten nicht geladen werden',detail:limited?'NHL hat vorübergehend zu viele Anfragen registriert. Bitte in einigen Minuten erneut laden.':String(e.message||e)})}
 }

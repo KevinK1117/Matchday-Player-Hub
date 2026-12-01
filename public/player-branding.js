@@ -23,11 +23,17 @@ export const NHL_LOGO='https://a.espncdn.com/i/teamlogos/leagues/500/nhl.png';
 const leagueLogo=l=>l?.logo||(l?.id===10000||l?.name==='NHL'?NHL_LOGO:Number(l?.id)>0&&Number(l.id)<10000?'https://media.api-sports.io/football/leagues/'+Number(l.id)+'.png':null);
 const teamLogo=t=>t?.logo||(/^[A-Z]{3}$/.test(t?.abbrev||'')?'https://assets.nhle.com/logos/nhl/svg/'+t.abbrev+'_light.svg':Number(t?.id)>0?'https://media.api-sports.io/football/teams/'+Number(t.id)+'.png':null);
 const chip=(label,icon,cls='')=>label?'<span class="brand-chip '+cls+'">'+icon+'<span>'+esc(label)+'</span></span>':'';
-export function nationalityLine(nationality){return nationality?'<span class="brand-nationality">'+countryFlag(nationality)+esc(countryLabel(nationality))+'</span>':'<span>Nationalität nicht verfügbar</span>'}
+export function birthCountryOf(player){
+ const candidates=[player?.birth?.country,player?.birthCountry,player?.birthCountryCode];
+ return candidates.find(country=>countryCode(country))||null;
+}
+export function birthCountryLine(player){
+ const country=birthCountryOf(player);
+ return country?'<span class="brand-nationality" title="Geburtsland">'+countryFlag(country)+esc(countryLabel(country))+'</span>':'<span>Geburtsland nicht verfügbar</span>';
+}
 export function scorerBranding(league,player){
- const l=league||{},n=player?.nationality||player?.nationalityCode;
- const country=l.country||'',flags=l.name==='NHL'?countryFlag('USA')+countryFlag('Canada'):countryFlag(country,l.flag);
- return '<div class="brand-row scorer-brand-row">'+(n?chip(countryLabel(n),countryFlag(n),'nationality-chip'):'')+chip(country,flags,'league-country-chip')+chip(l.name,brandImage(leagueLogo(l)))+'</div>';
+ const l=league||{},country=birthCountryOf(player);
+ return '<div class="brand-row scorer-brand-row">'+(country?chip(countryLabel(country),countryFlag(country),'birth-country-chip'):chip('Geburtsland nicht verfügbar','','birth-country-chip'))+chip(l.name,brandImage(leagueLogo(l)))+'</div>';
 }
 export function scorerTeam(game,p){
  const teams=[game?.teams?.home,game?.teams?.away].filter(Boolean);
