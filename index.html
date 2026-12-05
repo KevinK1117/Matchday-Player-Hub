@@ -904,7 +904,7 @@ $('leaguePicker').onchange=e=>{const v=Number(e.target.value);if((sport==='nhl'&
 
 const homeCache=new Map(),homeProfiles=new Map();let homeToken=0;
 const scorerArchive=createScorerArchive({storage:localStorage,fetchResult:async(sp,id)=>{
- const r=await fetch('/api/scorer-results?'+new URLSearchParams({sport:sp,id}),{cache:'no-store'});
+ const r=await fetch('/api/matchcenter?'+new URLSearchParams({action:'scorer-results',sport:sp,id}),{cache:'no-store'});
  if(!r.ok)throw Error('Ergebnis derzeit nicht verfügbar');
  return r.json();
 }});

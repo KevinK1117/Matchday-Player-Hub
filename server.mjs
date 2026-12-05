@@ -8,8 +8,7 @@ import form from './api/form.js';
 import draws from './api/draws.js';
 import matchcenter from './api/matchcenter.js';
 import nhlcenter from './api/nhlcenter.js';
-import scorerResults from './api/scorer-results.js';
-const handlers={football,nhl,odds,form,draws,matchcenter,nhlcenter,'scorer-results':scorerResults};
+const handlers={football,nhl,odds,form,draws,matchcenter,nhlcenter};
 const root=process.cwd();
 http.createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');

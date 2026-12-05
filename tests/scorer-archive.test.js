@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createScorerArchive} from '../public/scorer-archive.js';
-import {footballResult,nhlResult} from '../api/scorer-results.js';
+import {footballResult,nhlResult} from '../lib/scorer-results.js';
 test('archives first pregame pick only, persists, settles and separates sports and ranks',async()=>{
  let time=1000000000;const values=new Map(),storage={getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)};
  const options={storage,now:()=>time,fetchResult:async()=>({status:'final',scorerIds:['1']})};
